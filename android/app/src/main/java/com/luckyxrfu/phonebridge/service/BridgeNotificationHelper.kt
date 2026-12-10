@@ -60,6 +60,7 @@ object BridgeNotificationHelper {
             s.playbackStreaming -> "手机互联 · 手机声运行中（App 内录）"
             micActive && s.phoneMuted -> "手机互联 · 手机麦已静音"
             micActive -> "手机互联 · 手机麦运行中"
+            s.connectedChannels.size >= 2 -> "手机互联 · 双通道已连接"
             s.clientConnected -> "手机互联 · 已连接电脑待命"
             else -> "手机互联 · 后台待命"
         }
@@ -133,21 +134,34 @@ object BridgeNotificationHelper {
 
     private fun buildDefaultBodyText(s: BridgeUiState): String {
         val audioActive = s.usbExclusiveAudioActive || s.playbackStreaming
+        val micCh = s.micTransportLabel.ifBlank { s.clientLabel }
+        val playCh = s.playbackTransportLabel.ifBlank { s.clientLabel }
         return when {
             audioActive && s.isStreaming -> {
-                val modeTag = if (s.usbExclusiveAudioActive) "USB 独占（外放静音）" else "App 内录"
-                "$modeTag + 麦克风 ${s.sampleRate}Hz · 电脑耳机实时混音中"
+                if (!s.usbExclusiveAudioActive &&
+                    s.micTransportLabel.isNotBlank() &&
+                    s.playbackTransportLabel.isNotBlank() &&
+                    s.micTransportLabel != s.playbackTransportLabel
+                ) {
+                    "双通道并行 · 麦(${s.micTransportLabel}) + 声(${s.playbackTransportLabel})"
+                } else {
+                    val modeTag = if (s.usbExclusiveAudioActive) "USB 独占（外放静音）" else "App 内录"
+                    val micSuffix = if (s.micTransportLabel.isNotBlank()) " [${s.micTransportLabel}]" else ""
+                    "$modeTag + 麦克风 ${s.sampleRate}Hz$micSuffix · 电脑耳机实时混音中"
+                }
             }
             s.usbExclusiveAudioActive -> {
                 val detail = s.usbExclusiveDetail.ifBlank { "USB 独占模式 · 48kHz 立体声" }
                 "$detail · 与电脑声音混音播放中（未占用麦克风）"
             }
             s.playbackStreaming ->
-                "48kHz 立体声传至电脑扬声器 · ${if (s.speakerMutedByBridge) "手机外放已静音" else "手机外放开启"}"
+                "${s.playbackSampleRate / 1000}kHz 立体声传至电脑 ($playCh) · ${if (s.speakerMutedByBridge) "手机外放已静音" else "手机外放开启"}"
             s.isStreaming && s.phoneMuted ->
-                "麦克风已静音 · ${s.clientLabel}"
+                "麦克风已静音 · $micCh"
             s.isStreaming ->
-                "${s.sampleRate}Hz 低延迟虚拟麦 · ${s.clientLabel}"
+                "${s.sampleRate}Hz 低延迟虚拟麦 · $micCh"
+            s.connectedChannels.size >= 2 ->
+                "双通道已连接 (${s.clientLabel})，可按需开启手机麦与手机声"
             s.clientConnected ->
                 "已连接 ${s.clientLabel}，可在电脑端随时开启声音或麦克风"
             else ->

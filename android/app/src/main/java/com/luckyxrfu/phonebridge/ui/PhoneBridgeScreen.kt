@@ -68,10 +68,17 @@ fun PhoneBridgeScreen(
 
     val audioActive = state.usbExclusiveAudioActive || state.playbackStreaming
     val micActive = state.isStreaming
+    val hasMultipleChannels = state.connectedChannels.size >= 2
+    val hasDistinctDualActive = state.playbackStreaming && micActive &&
+        state.micTransportLabel.isNotBlank() &&
+        state.playbackTransportLabel.isNotBlank() &&
+        state.micTransportLabel != state.playbackTransportLabel
 
     val connectionPillText = when {
+        state.usbExclusiveAudioActive && micActive && state.micTransportLabel.startsWith("蓝牙") -> "蓝牙麦 + USB声"
         state.usbExclusiveAudioActive && micActive -> "USB 双通道"
         state.usbExclusiveAudioActive -> "USB 独占播音"
+        hasMultipleChannels -> "双通道 (${state.connectedChannels.size}路)"
         state.clientConnected -> state.clientLabel.ifBlank { "已连接电脑" }
         state.serviceRunning -> "等待电脑连接"
         else -> "未启动"
@@ -86,11 +93,14 @@ fun PhoneBridgeScreen(
     }
 
     val activeModeSubtitle = when {
+        hasDistinctDualActive ->
+            "双通道并行 · 麦(${shortTransportName(state.micTransportLabel)}) + 声(${shortTransportName(state.playbackTransportLabel)})"
         audioActive && micActive -> "手机麦 + 手机声双开"
         state.usbExclusiveAudioActive -> "手机声运行中（外放已静音）"
         state.playbackStreaming -> "手机声运行中（App 内录）"
         micActive && state.phoneMuted -> "手机麦已静音（通道保持）"
         micActive -> "手机麦运行中 → 电脑虚拟麦"
+        hasMultipleChannels -> "双通道已连接 · ${state.clientLabel}"
         state.clientConnected -> "已连接电脑 · 按需开启能力"
         state.serviceRunning -> "后台监听 USB / 局域网 / 蓝牙"
         else -> "手机互联 · 手机麦 & 手机声"
@@ -122,7 +132,7 @@ fun PhoneBridgeScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "OpenPhoneLink v1.9",
+                        text = "OpenPhoneLink v2.0",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = cs.onSurfaceVariant,
@@ -158,7 +168,8 @@ fun PhoneBridgeScreen(
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = cs.onSurface,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -214,7 +225,11 @@ fun PhoneBridgeScreen(
                 title = "手机声",
                 subtitle = when {
                     state.usbExclusiveAudioActive -> "USB 独占 · 外放静音"
-                    state.playbackStreaming -> "传输中 · ${state.playbackSampleRate / 1000}kHz · 点击停止"
+                    state.playbackStreaming -> {
+                        val ch = shortTransportName(state.playbackTransportLabel)
+                        val prefix = if (ch.isNotBlank()) "$ch · " else ""
+                        "${prefix}${state.playbackSampleRate / 1000}kHz · 点击停止"
+                    }
                     state.playbackAuthorized -> "已授权 · 等电脑开启"
                     else -> "点此授权播到电脑"
                 },
@@ -246,7 +261,11 @@ fun PhoneBridgeScreen(
                 title = "手机麦",
                 subtitle = when {
                     micActive && state.phoneMuted -> "已静音 · 点击恢复"
-                    micActive -> "${state.sampleRate / 1000}kHz · 传输中"
+                    micActive -> {
+                        val ch = shortTransportName(state.micTransportLabel)
+                        val prefix = if (ch.isNotBlank()) "$ch · " else ""
+                        "${prefix}${state.sampleRate / 1000}kHz · 传输中"
+                    }
                     state.clientConnected -> "未占用 · 电脑端开启"
                     else -> "待机 · 未启动"
                 },
@@ -485,15 +504,22 @@ fun PhoneBridgeScreen(
 
         // 5. Three-Channel Connection Card (USB + WiFi LAN + Bluetooth RFCOMM)
         SectionCard(title = "连接通道与网络信息") {
+            val usbConnected = state.connectedChannels.any { it.startsWith("USB") } ||
+                (state.clientConnected && state.clientLabel.contains("USB"))
+            val wifiConnectedChannel = state.connectedChannels.firstOrNull { it.startsWith("局域网") }
+            val btConnected = state.connectedChannels.any { it.startsWith("蓝牙") } ||
+                (state.clientConnected && state.clientLabel.contains("蓝牙"))
+
+            val usbUsage = channelUsageSuffix(state, "USB")
             val usbStatus = when {
                 state.usbExclusiveAudioActive -> state.usbExclusiveDetail.ifBlank { "USB 独占播音中" }
-                state.clientConnected && state.clientLabel.contains("USB") -> "USB 隧道已连接"
+                usbConnected -> "USB 隧道已连接$usbUsage"
                 else -> "监听 TCP ${BridgeConstants.DEFAULT_TCP_PORT}"
             }
             ChannelInfoRow(
                 label = "USB 有线 (ADB)",
                 value = usbStatus,
-                highlight = state.usbExclusiveAudioActive || (state.clientConnected && state.clientLabel.contains("USB"))
+                highlight = state.usbExclusiveAudioActive || usbConnected
             )
 
             HorizontalDivider(
@@ -502,7 +528,12 @@ fun PhoneBridgeScreen(
             )
 
             val firstIp = state.lanIps.firstOrNull()
-            val ipText = if (firstIp != null) "$firstIp:${BridgeConstants.DEFAULT_TCP_PORT}" else "未连接 WiFi"
+            val wifiUsage = channelUsageSuffix(state, "局域网")
+            val ipText = when {
+                wifiConnectedChannel != null -> "$wifiConnectedChannel 已连接$wifiUsage"
+                firstIp != null -> "$firstIp:${BridgeConstants.DEFAULT_TCP_PORT}"
+                else -> "未连接 WiFi"
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -519,7 +550,7 @@ fun PhoneBridgeScreen(
                         text = ipText,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
-                        color = if (firstIp != null) cs.primary else cs.onSurfaceVariant
+                        color = if (wifiConnectedChannel != null) cs.secondary else if (firstIp != null) cs.primary else cs.onSurfaceVariant
                     )
                 }
                 if (firstIp != null) {
@@ -548,14 +579,15 @@ fun PhoneBridgeScreen(
                 color = cs.outline.copy(alpha = 0.6f)
             )
 
+            val btUsage = channelUsageSuffix(state, "蓝牙")
             ChannelInfoRow(
                 label = "蓝牙无线 (RFCOMM)",
                 value = when {
-                    state.clientConnected && state.clientLabel.contains("蓝牙") -> "蓝牙已连接"
+                    btConnected -> "蓝牙已连接$btUsage"
                     state.bluetoothReady -> "已就绪（不受网段限制）"
                     else -> "未启动或未授予蓝牙权限"
                 },
-                highlight = state.bluetoothReady
+                highlight = btConnected || state.bluetoothReady
             )
         }
 
@@ -792,5 +824,23 @@ private fun SettingSwitchRow(
             Text(text = subtitle, fontSize = 11.sp, color = cs.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun shortTransportName(label: String): String = when {
+    label.startsWith("蓝牙") -> "蓝牙"
+    label.startsWith("USB") -> "USB"
+    label.startsWith("局域网") -> "局域网"
+    else -> label
+}
+
+private fun channelUsageSuffix(state: BridgeUiState, prefix: String): String {
+    val micOn = state.isStreaming && state.micTransportLabel.startsWith(prefix)
+    val playOn = state.playbackStreaming && state.playbackTransportLabel.startsWith(prefix)
+    return when {
+        micOn && playOn -> "（麦+声）"
+        micOn -> "（手机麦）"
+        playOn -> "（手机声）"
+        else -> ""
     }
 }

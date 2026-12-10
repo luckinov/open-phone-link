@@ -2,602 +2,1675 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 Title="手机互联 · OpenPhoneLink v1.9"
+                 Title="手机互联 · OpenPhoneLink v2.0"
                  Icon="pack://application:,,,/Assets/app.ico"
-                 Width="880" Height="690"
-                 MinWidth="780" MinHeight="600"
+                 Width="900" Height="660"
+                 MinWidth="820" MinHeight="580"
                  ExtendsContentIntoTitleBar="True"
                  WindowBackdropType="Mica"
                  WindowCornerPreference="Round"
                  WindowStartupLocation="CenterScreen"
                  FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
                  Closing="Window_Closing">
+    <ui:FluentWindow.Resources>
+        <!-- Top Pill Navigation Tab Style -->
+        <Style x:Key="NavTabRadioStyle" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="16,7"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="TabBg"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <Border x:Name="ActiveIndicator"
+                                        Height="2.5"
+                                        Width="22"
+                                        CornerRadius="1.5"
+                                        Margin="0,0,0,-5"
+                                        VerticalAlignment="Bottom"
+                                        HorizontalAlignment="Center"
+                                        Background="{DynamicResource AccentFillColorDefaultBrush}"
+                                        Visibility="Collapsed"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabBg" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="TabBg" Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter TargetName="ActiveIndicator" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact 3-Segment Mix Mode Radio Style -->
+        <Style x:Key="MixSegmentRadioStyle" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="SegBg"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="SegBg" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="SegBg" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Clickable Channel Preview Card Style -->
+        <Style x:Key="ChannelPreviewCardStyle" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="13,10"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </ui:FluentWindow.Resources>
+
     <Grid>
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Native Win11 Fluent TitleBar -->
+        <!-- Row 0: Native Win11 Fluent TitleBar -->
         <ui:TitleBar x:Name="RootTitleBar"
                      Grid.Row="0"
-                     Title="手机互联 · OpenPhoneLink v1.9"
+                     Title="手机互联 · OpenPhoneLink v2.0"
                      ShowMaximize="True"
                      Height="44">
             <ui:TitleBar.Icon>
                 <ui:ImageIcon Source="pack://application:,,,/Assets/app.png" Width="20" Height="20" Margin="8,0,0,0"/>
             </ui:TitleBar.Icon>
             <ui:TitleBar.TrailingContent>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                    <!-- Live Connection Pill -->
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+                    <!-- 1. Active Status Pill -->
                     <Border x:Name="StatusBadge"
                             Background="{DynamicResource ControlFillColorDefaultBrush}"
                             BorderBrush="{DynamicResource ControlElevationBorderBrush}"
                             BorderThickness="1"
                             CornerRadius="12"
                             Padding="10,4"
-                            Margin="0,0,10,0"
+                            Margin="0,0,8,0"
                             VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#64748B" Margin="0,0,7,0"/>
                             <TextBlock x:Name="StatusBadgeText"
-                                       Text="未连接"
+                                       Text="待命"
                                        FontSize="12"
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                         </StackPanel>
                     </Border>
 
-                    <!-- Theme Switcher -->
+                    <!-- 2. Theme Switcher -->
                     <ui:Button x:Name="ThemeToggleButton"
                                Appearance="Transparent"
                                Padding="9,4"
                                FontSize="12"
+                               WindowChrome.IsHitTestVisibleInChrome="True"
                                ToolTip="切换外观主题（跟随系统 / 深色 / 浅色）"
                                Click="ThemeToggleButton_Click">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <ui:SymbolIcon x:Name="ThemeToggleIcon" Symbol="WeatherMoon20" Margin="0,0,5,0"/>
-                            <TextBlock x:Name="ThemeToggleText" Text="跟随系统" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ThemeToggleText" Text="深色" VerticalAlignment="Center"/>
                         </StackPanel>
                     </ui:Button>
                 </StackPanel>
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
 
-        <!-- Main Two-Column Dashboard -->
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="20,8,20,14">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="47*"/>
-                    <ColumnDefinition Width="16"/>
-                    <ColumnDefinition Width="53*"/>
-                </Grid.ColumnDefinitions>
+        <!-- Row 1: Top 3-Tab Navigation Strip (switching tabs NEVER alters active connections) -->
+        <Grid Grid.Row="1" Margin="18,4,18,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
 
-                <!-- LEFT COLUMN: Connection + Virtual Mic Routing -->
-                <StackPanel Grid.Column="0">
+            <Border Grid.Column="0"
+                    Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="9"
+                    Padding="3">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="NavDashboardRadio"
+                                 GroupName="MainNav"
+                                 Style="{StaticResource NavTabRadioStyle}"
+                                 IsChecked="True"
+                                 Checked="MainNav_Changed">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Home20" Margin="0,0,6,0"/>
+                            <TextBlock Text="主控台" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="NavDevicesRadio"
+                                 GroupName="MainNav"
+                                 Style="{StaticResource NavTabRadioStyle}"
+                                 Margin="2,0,0,0"
+                                 Checked="MainNav_Changed">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="PhoneDesktop20" Margin="0,0,6,0"/>
+                            <TextBlock Text="设备与连接" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="NavAudioRadio"
+                                 GroupName="MainNav"
+                                 Style="{StaticResource NavTabRadioStyle}"
+                                 Margin="2,0,0,0"
+                                 Checked="MainNav_Changed">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="SoundWaveCircle20" Margin="0,0,6,0"/>
+                            <TextBlock Text="拾音与声卡" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                </StackPanel>
+            </Border>
 
-                    <!-- Card 1: Phone Connection -->
-                    <Border Style="{StaticResource FluentCard}" Margin="0,0,0,14">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <ui:SymbolIcon Symbol="Phone24" Margin="0,0,8,0"
-                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                                <TextBlock Grid.Column="1" Text="手机连接" Style="{StaticResource SectionTitle}"
-                                           VerticalAlignment="Center"/>
+            <!-- Subtle right-aligned dual-channel status note -->
+            <TextBlock x:Name="DualChannelHeaderHint"
+                       Grid.Column="2"
+                       Text="全双通道 · 手机麦与手机声可独立选路并行"
+                       FontSize="11.5"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+        </Grid>
 
-                                <!-- Segmented USB / LAN / Bluetooth switch -->
-                                <Border Grid.Column="2"
-                                        Background="{DynamicResource ControlFillColorSecondaryBrush}"
-                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="6"
-                                        Padding="2">
-                                    <StackPanel Orientation="Horizontal">
-                                        <RadioButton x:Name="UsbModeRadio"
-                                                     Content="USB"
-                                                     GroupName="Transport"
-                                                     IsChecked="True"
-                                                     Padding="7,3"
-                                                     Margin="0,0,2,0"
-                                                     Checked="TransportMode_Changed"/>
-                                        <RadioButton x:Name="WifiModeRadio"
-                                                     Content="局域网"
-                                                     GroupName="Transport"
-                                                     Padding="7,3"
-                                                     Margin="0,0,2,0"
-                                                     Checked="TransportMode_Changed"/>
-                                        <RadioButton x:Name="BtModeRadio"
-                                                     Content="蓝牙"
-                                                     GroupName="Transport"
-                                                     Padding="7,3"
-                                                     Checked="TransportMode_Changed"/>
+        <!-- Row 2: Tab Views -->
+        <Grid Grid.Row="2">
+
+            <!-- ==================== TAB 1: 主控台 (Fits in 1 screen at 900x660) ==================== -->
+            <ScrollViewer x:Name="TabDashboardView"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="18,2,18,10">
+                <StackPanel>
+                    <!-- Area A: 3-Column Compact Channel Overview Cards (Read-only preview; click jumps to Tab 2) -->
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Overview Card 1: USB -->
+                        <Border x:Name="OverviewUsbCard"
+                                Grid.Column="0"
+                                Style="{StaticResource ChannelPreviewCardStyle}"
+                                ToolTip="点击跳转到「设备与连接」管理 USB 设备（不会中断当前音频）"
+                                MouseLeftButtonUp="OverviewUsbCard_Click">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:SymbolIcon Symbol="UsbPlug20" Margin="0,0,6,0"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="USB 有线" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                     </StackPanel>
-                                </Border>
-                            </Grid>
+                                    <Border x:Name="OverviewUsbUsageBadge"
+                                            HorizontalAlignment="Right"
+                                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="7,1">
+                                        <TextBlock x:Name="OverviewUsbUsageText" Text="预览" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </Border>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                    <Ellipse x:Name="OverviewUsbDot" Width="8" Height="8" Fill="#64748B" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="OverviewUsbTitleText" Text="检测中…" FontSize="13" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                </StackPanel>
+                                <TextBlock x:Name="OverviewUsbSubText" Text="点击配置 USB / 拉起 App" FontSize="11"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                            </StackPanel>
+                        </Border>
 
-                            <!-- USB Panel -->
-                            <StackPanel x:Name="UsbPanel">
-                                <TextBlock x:Name="AdbStatusText"
-                                           Text="正在检测 USB / ADB 设备…"
-                                           Style="{StaticResource CaptionText}"
-                                           TextWrapping="Wrap"
-                                           Margin="0,0,0,8"/>
+                        <!-- Overview Card 2: Bluetooth -->
+                        <Border x:Name="OverviewBtCard"
+                                Grid.Column="2"
+                                Style="{StaticResource ChannelPreviewCardStyle}"
+                                ToolTip="点击跳转到「设备与连接」管理蓝牙手机（不会中断当前音频）"
+                                MouseLeftButtonUp="OverviewBtCard_Click">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:SymbolIcon Symbol="Bluetooth20" Margin="0,0,6,0"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="蓝牙无线" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                    </StackPanel>
+                                    <Border x:Name="OverviewBtUsageBadge"
+                                            HorizontalAlignment="Right"
+                                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="7,1">
+                                        <TextBlock x:Name="OverviewBtUsageText" Text="预览" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </Border>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                    <Ellipse x:Name="OverviewBtDot" Width="8" Height="8" Fill="#64748B" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="OverviewBtTitleText" Text="读取已配对手机…" FontSize="13" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                </StackPanel>
+                                <TextBlock x:Name="OverviewBtSubText" Text="检测蓝牙连接状态…" FontSize="11"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                            </StackPanel>
+                        </Border>
 
-                                <ComboBox x:Name="AdbDeviceCombo"
-                                          DisplayMemberPath="DisplayName"
-                                          SelectionChanged="AdbDeviceCombo_SelectionChanged"
-                                          Margin="0,0,0,10"/>
+                        <!-- Overview Card 3: WiFi LAN -->
+                        <Border x:Name="OverviewWifiCard"
+                                Grid.Column="4"
+                                Style="{StaticResource ChannelPreviewCardStyle}"
+                                ToolTip="点击跳转到「设备与连接」管理局域网 IP（不会中断当前音频）"
+                                MouseLeftButtonUp="OverviewWifiCard_Click">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:SymbolIcon Symbol="Wifi120" Margin="0,0,6,0"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="局域网 WiFi" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                    </StackPanel>
+                                    <Border x:Name="OverviewWifiUsageBadge"
+                                            HorizontalAlignment="Right"
+                                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="7,1">
+                                        <TextBlock x:Name="OverviewWifiUsageText" Text="预览" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </Border>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                    <Ellipse x:Name="OverviewWifiDot" Width="8" Height="8" Fill="#64748B" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="OverviewWifiTitleText" Text="等待发现" FontSize="13" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                </StackPanel>
+                                <TextBlock x:Name="OverviewWifiSubText" Text="同网段自动发现手机" FontSize="11"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
 
-                                <Grid>
+                    <!-- Area B: Dual-Column Core Feature Cards (Independent Channels!) -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- LEFT CARD: 手机麦 -->
+                        <Border Grid.Column="0" Style="{StaticResource FluentCard}" Padding="14,14">
+                            <StackPanel>
+                                <!-- Header + Toggle + Mute -->
+                                <Grid Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
-                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <ui:Button Grid.Column="0"
-                                               HorizontalAlignment="Stretch"
-                                               Icon="{ui:SymbolIcon ArrowSync20}"
-                                               Content="刷新 USB"
-                                               Click="RefreshAdb_Click"/>
-                                    <ui:Button Grid.Column="2"
-                                               HorizontalAlignment="Stretch"
-                                               Icon="{ui:SymbolIcon Rocket20}"
-                                               Content="拉起手机 App"
-                                               Click="LaunchPhoneApp_Click"/>
+                                    <ui:SymbolIcon Symbol="Mic24" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="手机麦" Style="{StaticResource SectionTitle}"/>
+                                        <TextBlock Text="手机麦克风 → 电脑虚拟麦" FontSize="11.5"
+                                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:Button x:Name="ToggleMicButton"
+                                                   Appearance="Primary"
+                                                   Icon="{ui:SymbolIcon Mic20}"
+                                                   Content="开启手机麦"
+                                                   Padding="12,6"
+                                                   Margin="0,0,6,0"
+                                                   Click="ToggleMicButton_Click"/>
+                                        <ui:Button x:Name="MuteButton"
+                                                   Appearance="Secondary"
+                                                   Icon="{ui:SymbolIcon Mic20}"
+                                                   ToolTip="静音/取消静音手机麦"
+                                                   Padding="9,6"
+                                                   Click="MuteButton_Click"/>
+                                    </StackPanel>
                                 </Grid>
 
-                                <!-- USB -> Wireless Handoff Bar (Bluetooth works whenever USB ADB is ready; LAN appears once IP known) -->
-                                <Border x:Name="UsbToWirelessBar"
-                                        Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                <!-- Dedicated Channel Selector Row -->
+                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
                                         BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                         BorderThickness="1"
                                         CornerRadius="8"
                                         Padding="10,8"
-                                        Margin="0,10,0,0"
-                                        Visibility="Collapsed">
+                                        Margin="0,0,0,10">
                                     <StackPanel>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock x:Name="HandoffSubtitleText"
-                                                           Text="已连接有线，可一键无缝切无线（拔线不中断）"
-                                                           FontSize="11.5"
-                                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                                                <TextBlock x:Name="HandoffIpText"
-                                                           Text="自动读取手机蓝牙并匹配连接"
-                                                           FontFamily="Consolas"
-                                                           FontSize="12"
+                                            <TextBlock Text="连接方式" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <ComboBox x:Name="MicTransportCombo"
+                                                      Grid.Column="1"
+                                                      MinHeight="32"
+                                                      SelectionChanged="MicTransportCombo_SelectionChanged">
+                                                <ComboBoxItem Content="USB 有线" Tag="usb"/>
+                                                <ComboBoxItem Content="局域网 WiFi" Tag="wifi"/>
+                                                <ComboBoxItem Content="蓝牙无线" Tag="bluetooth"/>
+                                            </ComboBox>
+                                            <Border x:Name="MicLinkPill"
+                                                    Grid.Column="2"
+                                                    Background="#2894A3B8"
+                                                    BorderBrush="#5A94A3B8"
+                                                    BorderThickness="1"
+                                                    CornerRadius="10"
+                                                    Padding="8,2"
+                                                    Margin="8,0,0,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock x:Name="MicLinkPillText"
+                                                           Text="● 待命"
+                                                           FontSize="11"
                                                            FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                            </StackPanel>
+                                                           Foreground="#94A3B8"/>
+                                            </Border>
                                         </Grid>
-                                        <Grid Margin="0,8,0,0">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="8"/>
-                                                <ColumnDefinition Width="*"/>
-                                            </Grid.ColumnDefinitions>
-                                            <ui:Button x:Name="SwitchToBluetoothButton"
-                                                       Grid.Column="0"
-                                                       HorizontalAlignment="Stretch"
-                                                       Appearance="Primary"
-                                                       Icon="{ui:SymbolIcon Bluetooth20}"
-                                                       Content="一键转蓝牙"
-                                                       Padding="10,5"
-                                                       ToolTip="通过当前有线自动获取手机蓝牙、开启蓝牙、自动匹配/配对并无缝切换到蓝牙模式"
-                                                       Click="SwitchToBluetoothButton_Click"/>
-                                            <ui:Button x:Name="SwitchToWifiButton"
-                                                       Grid.Column="2"
-                                                       HorizontalAlignment="Stretch"
-                                                       Appearance="Secondary"
-                                                       Icon="{ui:SymbolIcon Wifi120}"
-                                                       Content="转局域网"
-                                                       Padding="10,5"
-                                                       IsEnabled="False"
-                                                       Click="SwitchToWifiButton_Click"/>
-                                        </Grid>
+                                        <TextBlock x:Name="MicDetailText"
+                                                   Text="未开启手机麦（独立通道，不影响手机声）"
+                                                   FontSize="11.5"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Margin="0,6,0,0"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                                     </StackPanel>
                                 </Border>
-                            </StackPanel>
 
-                            <!-- LAN / WiFi Panel -->
-                            <StackPanel x:Name="WifiPanel" Visibility="Collapsed">
-                                <Grid Margin="0,0,0,6">
+                                <!-- Live VU Level Meter -->
+                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="11,9"
+                                        Margin="0,0,0,10">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="12"/>
+                                        </Grid.RowDefinitions>
+                                        <Grid Grid.Row="0" Margin="0,0,0,6">
+                                            <TextBlock Text="实时输入电平" FontSize="11.5"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <TextBlock x:Name="MeterDbText"
+                                                       Text="-∞ dB"
+                                                       HorizontalAlignment="Right"
+                                                       FontFamily="Consolas"
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        </Grid>
+                                        <Border x:Name="MeterTrack"
+                                                Grid.Row="1"
+                                                Background="{DynamicResource ControlFillColorDefaultBrush}"
+                                                BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="6"
+                                                ClipToBounds="True">
+                                            <Border x:Name="MeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="5">
+                                                <Border.Background>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                        <GradientStop Color="#10B981" Offset="0.0"/>
+                                                        <GradientStop Color="#34D399" Offset="0.62"/>
+                                                        <GradientStop Color="#F59E0B" Offset="0.84"/>
+                                                        <GradientStop Color="#EF4444" Offset="1.0"/>
+                                                    </LinearGradientBrush>
+                                                </Border.Background>
+                                            </Border>
+                                        </Border>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Quick Row: Meeting Bypass + Live Parameter Summary -->
+                                <Grid Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ui:ToggleSwitch x:Name="DashboardBypassCheck"
+                                                     Content="会议直通"
+                                                     IsChecked="True"
+                                                     ToolTip="关闭手机端降噪/AEC，交由腾讯会议统一降噪"
+                                                     Checked="DashboardBypassCheck_Changed"
+                                                     Unchecked="DashboardBypassCheck_Changed"/>
+                                    <TextBlock x:Name="MicParamSummaryText"
+                                               Grid.Column="1"
+                                               Text="48kHz · 45ms · 增益 140%"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               FontFamily="Consolas"
+                                               FontSize="11.5"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                </Grid>
+
+                                <!-- Virtual Mic Quick Status Row -->
+                                <Border x:Name="DashboardVirtualMicBar"
+                                        Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}"
+                                        BorderBrush="{DynamicResource SystemFillColorSuccessBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,7">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="DashboardVirtualMicText"
+                                                   Text="✓ 虚拟麦检测中…"
+                                                   FontSize="11.5"
+                                                   FontWeight="SemiBold"
+                                                   VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        <ui:Button x:Name="DashboardInstallVbCableButton"
+                                                   Grid.Column="1"
+                                                   Appearance="Primary"
+                                                   Icon="{ui:SymbolIcon ArrowDownload16}"
+                                                   Content="一键装虚拟麦"
+                                                   FontSize="11"
+                                                   Padding="9,3"
+                                                   Margin="6,0,0,0"
+                                                   ToolTip="通过 Windows 官方源一键安装免费 VB-CABLE 虚拟声卡，并自动保护原扬声器"
+                                                   Visibility="Collapsed"
+                                                   Click="OpenVbCablePage_Click"/>
+                                        <ui:Button x:Name="DashboardFixMicButton"
+                                                   Grid.Column="2"
+                                                   Appearance="Primary"
+                                                   Content="去配置"
+                                                   FontSize="11"
+                                                   Padding="8,3"
+                                                   Margin="6,0,0,0"
+                                                   Visibility="Collapsed"
+                                                   Click="DashboardFixMicButton_Click"/>
+                                        <ui:Button x:Name="DashboardCopyMicButton"
+                                                   Grid.Column="3"
+                                                   Appearance="Secondary"
+                                                   Icon="{ui:SymbolIcon Copy16}"
+                                                   Content="复制名称"
+                                                   FontSize="11"
+                                                   Padding="8,3"
+                                                   Margin="6,0,0,0"
+                                                   Click="CopyMicName_Click"/>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- RIGHT CARD: 手机声 -->
+                        <Border Grid.Column="2" Style="{StaticResource FluentCard}" Padding="14,14">
+                            <StackPanel>
+                                <!-- Header + Toggle + Mute -->
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="同网段自动发现（电脑插网线 + 手机连同路由器 WiFi 即可直连）"
-                                               Style="{StaticResource CaptionText}" TextWrapping="Wrap"/>
-                                    <TextBlock x:Name="DiscoveryCountText" Grid.Column="1" Text="0 台在线"
-                                               Style="{StaticResource CaptionText}" Margin="8,0,0,0"/>
-                                </Grid>
-
-                                <ComboBox x:Name="DiscoveredPhonesCombo"
-                                          DisplayMemberPath="DisplayLabel"
-                                          SelectionChanged="DiscoveredPhonesCombo_SelectionChanged"
-                                          Margin="0,0,0,10"/>
-
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
-                                        <ColumnDefinition Width="86"/>
-                                    </Grid.ColumnDefinitions>
-                                    <ui:TextBox x:Name="WifiHostBox" Grid.Column="0" PlaceholderText="手机 IP（先插一次 USB 可自动填入）"/>
-                                    <ui:TextBox x:Name="WifiPortBox" Grid.Column="2" Text="28860" PlaceholderText="端口"/>
-                                </Grid>
-                            </StackPanel>
-
-                            <!-- Bluetooth RFCOMM Panel -->
-                            <StackPanel x:Name="BluetoothPanel" Visibility="Collapsed">
-                                <TextBlock x:Name="BtStatusText"
-                                           Text="蓝牙无线通道：无需同网段、不受公司网络隔离限制。先在 Windows 蓝牙中与手机配对即可直连。"
-                                           Style="{StaticResource CaptionText}"
-                                           TextWrapping="Wrap"
-                                           Margin="0,0,0,8"/>
-
-                                <ComboBox x:Name="BluetoothDeviceCombo"
-                                          DisplayMemberPath="DisplayLabel"
-                                          SelectionChanged="BluetoothDeviceCombo_SelectionChanged"
-                                          Margin="0,0,0,10"/>
-
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <ui:Button Grid.Column="0"
-                                               HorizontalAlignment="Stretch"
-                                               Icon="{ui:SymbolIcon ArrowSync20}"
-                                               Content="刷新已配对蓝牙"
-                                               Click="RefreshBluetooth_Click"/>
-                                    <ui:Button Grid.Column="2"
-                                               HorizontalAlignment="Stretch"
-                                               Icon="{ui:SymbolIcon Bluetooth20}"
-                                               Content="打开蓝牙配对设置"
-                                               Click="OpenBluetoothSettings_Click"/>
-                                </Grid>
-
-                                <ui:Button x:Name="AutoLinkBtFromUsbButton"
-                                           HorizontalAlignment="Stretch"
-                                           Appearance="Primary"
-                                           Icon="{ui:SymbolIcon UsbPlug20}"
-                                           Content="检测到有线手机 · 点此一键自动配对并连蓝牙"
-                                           Margin="0,8,0,0"
-                                           Visibility="Collapsed"
-                                           Click="SwitchToBluetoothButton_Click"/>
-                            </StackPanel>
-
-                            <Separator Margin="0,14,0,12" Background="{DynamicResource CardStrokeColorDefaultBrush}"/>
-
-                            <!-- Auto Reconnect + Connect Button -->
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <StackPanel VerticalAlignment="Center">
-                                    <ui:ToggleSwitch x:Name="AutoReconnectCheck"
-                                                     Content="断线自动重连"
-                                                     IsChecked="True"
-                                                     Checked="AutoReconnect_Changed"
-                                                     Unchecked="AutoReconnect_Changed"/>
-                                </StackPanel>
-                                <ui:Button x:Name="ConnectButton"
-                                           Grid.Column="1"
-                                           Appearance="Primary"
-                                           Icon="{ui:SymbolIcon PlugConnected20}"
-                                           Content="连接手机"
-                                           Padding="16,8"
-                                           Click="ConnectButton_Click"/>
-                            </Grid>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Card 2: Virtual Microphone Routing -->
-                    <Border Style="{StaticResource FluentCard}">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <ui:SymbolIcon Symbol="Speaker224" Margin="0,0,8,0"
-                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                                <TextBlock Grid.Column="1" Text="虚拟麦克风路由" Style="{StaticResource SectionTitle}"
-                                           VerticalAlignment="Center"/>
-                                <TextBlock x:Name="VirtualCableStatusText" Grid.Column="2"
-                                           Text="检测中…" FontSize="12" FontWeight="SemiBold"
-                                           VerticalAlignment="Center"/>
-                            </Grid>
-
-                            <TextBlock Text="1. 手机互联音频写入目标（选择带 ★ 的虚拟声卡）："
-                                       Style="{StaticResource CaptionText}" Margin="0,0,0,6"/>
-
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="8"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="OutputDeviceCombo"
-                                          Grid.Column="0"
-                                          DisplayMemberPath="DisplayLabel"
-                                          SelectionChanged="OutputDeviceCombo_SelectionChanged"/>
-                                <ui:Button Grid.Column="2"
-                                           Icon="{ui:SymbolIcon ArrowSync20}"
-                                           ToolTip="刷新 Windows 声卡列表"
-                                           Click="RefreshAudioDevices_Click"/>
-                            </Grid>
-
-                            <!-- Paired Microphone Callout (Tells user EXACTLY what to pick in Tencent Meeting!) -->
-                            <Border x:Name="PairedMicCard"
-                                    Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}"
-                                    BorderBrush="{DynamicResource SystemFillColorSuccessBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="12,10"
-                                    Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="2. 在腾讯会议 / 微信 / OBS 中选择此麦克风："
-                                               FontSize="12"
-                                               FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                    <Grid Margin="0,6,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock x:Name="PairedMicNameText"
-                                                   Text="麦克风 (Steam Streaming Microphone)"
-                                                   FontSize="13.5"
-                                                   FontWeight="Bold"
-                                                   TextWrapping="Wrap"
-                                                   VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                                            <ui:Button x:Name="CopyMicNameButton"
-                                                       Appearance="Secondary"
-                                                       Icon="{ui:SymbolIcon Copy20}"
-                                                       Content="复制"
-                                                       Padding="10,4"
-                                                       Click="CopyMicName_Click"/>
-                                        </StackPanel>
-                                    </Grid>
-
-                                    <!-- Dedicated playback speaker selector + Record & Playback test + Open WAV folder -->
-                                    <Grid Margin="0,8,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="6"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="6"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <ComboBox x:Name="TestPlaybackSpeakerCombo"
-                                                  Grid.Column="0"
-                                                  DisplayMemberPath="FriendlyName"
-                                                  ToolTip="选择回放测试声音的耳机/音箱"
-                                                  SelectionChanged="TestPlaybackSpeakerCombo_SelectionChanged"/>
-                                        <ui:Button x:Name="VerifyMicButton"
-                                                   Grid.Column="2"
+                                    <ui:SymbolIcon Symbol="HeadphonesSoundWave24" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="手机声" Style="{StaticResource SectionTitle}"/>
+                                        <TextBlock Text="手机声音 → 电脑扬声器" FontSize="11.5"
+                                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:Button x:Name="TogglePlaybackButton"
                                                    Appearance="Primary"
-                                                   Icon="{ui:SymbolIcon Record20}"
-                                                   Content="试音"
-                                                   ToolTip="自动联动开启手机麦并录 3 秒保存 WAV，随即通过左侧耳机/音箱回放"
-                                                   Padding="12,5"
-                                                   Click="VerifyMicButton_Click"/>
-                                        <ui:Button x:Name="OpenRecordingsButton"
-                                                   Grid.Column="4"
+                                                   Icon="{ui:SymbolIcon Play20}"
+                                                   Content="开启手机声"
+                                                   Padding="12,6"
+                                                   Margin="0,0,6,0"
+                                                   Click="TogglePlaybackButton_Click"/>
+                                        <ui:Button x:Name="SpeakerMuteButton"
                                                    Appearance="Secondary"
-                                                   Icon="{ui:SymbolIcon FolderOpen20}"
-                                                   ToolTip="打开试音 WAV 录音目录"
-                                                   Padding="8,5"
-                                                   Click="OpenRecordingsButton_Click"/>
-                                    </Grid>
-
-                                    <TextBlock x:Name="VirtualMicTestResultText"
-                                               Text="选好左侧耳机/音箱后点「试音」，录 3 秒手机麦声音并回放检验。"
-                                               FontSize="11.5"
-                                               TextWrapping="Wrap"
-                                               Margin="0,6,0,0"
-                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Warning when user selected a non-virtual speaker, default render is virtual, or Steam Mic format mismatches -->
-                            <Border x:Name="NonVirtualHintBanner"
-                                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                                    BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="12,10"
-                                    Margin="0,0,0,10"
-                                    Visibility="Collapsed">
-                                <StackPanel>
-                                    <TextBlock x:Name="NonVirtualHintText"
-                                               TextWrapping="Wrap"
-                                               FontSize="12"
-                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                                               Text="当前选中的是普通播放设备，会议软件无法将其识别为麦克风。请改选带 ★ 的虚拟声卡，或安装 VB-CABLE。"/>
-                                    <WrapPanel Margin="0,8,0,0">
-                                        <ui:Button x:Name="FixDefaultSpeakerButton"
-                                                   Content="一键切回默认扬声器"
                                                    Icon="{ui:SymbolIcon Speaker220}"
-                                                   Appearance="Primary"
-                                                   Margin="0,0,8,0"
-                                                   Visibility="Collapsed"
-                                                   Click="FixDefaultSpeaker_Click"/>
-                                        <ui:Button x:Name="InstallVbCableButton"
-                                                   Content="一键安装 VB-CABLE（免费 1:1 虚拟声卡 · 解决慢速）"
-                                                   Icon="{ui:SymbolIcon ArrowDownload20}"
-                                                   Appearance="Primary"
-                                                   Click="OpenVbCablePage_Click"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
+                                                   ToolTip="静音/取消静音手机声音播放"
+                                                   Padding="9,6"
+                                                   Click="SpeakerMuteButton_Click"/>
+                                    </StackPanel>
+                                </Grid>
 
-                            <ui:ToggleSwitch x:Name="MonitorCheck"
-                                             Content="耳返（实时监听手机麦，平时请关闭防啸叫）"
-                                             Margin="0,2,0,0"
-                                             Checked="MonitorCheck_Changed"
-                                             Unchecked="MonitorCheck_Changed"/>
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
+                                <!-- Dedicated Channel Selector Row -->
+                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,8"
+                                        Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="连接方式" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <ComboBox x:Name="PlaybackTransportCombo"
+                                                      Grid.Column="1"
+                                                      MinHeight="32"
+                                                      SelectionChanged="PlaybackTransportCombo_SelectionChanged">
+                                                <ComboBoxItem Content="USB 独占 (自动静音)" Tag="usb_scrcpy"/>
+                                                <ComboBoxItem Content="USB 内录" Tag="usb_app"/>
+                                                <ComboBoxItem Content="局域网 WiFi" Tag="wifi"/>
+                                                <ComboBoxItem Content="蓝牙无线" Tag="bluetooth"/>
+                                            </ComboBox>
+                                            <Border x:Name="PlaybackLinkPill"
+                                                    Grid.Column="2"
+                                                    Background="#2894A3B8"
+                                                    BorderBrush="#5A94A3B8"
+                                                    BorderThickness="1"
+                                                    CornerRadius="10"
+                                                    Padding="8,2"
+                                                    Margin="8,0,0,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock x:Name="PlaybackLinkPillText"
+                                                           Text="● 待命"
+                                                           FontSize="11"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#94A3B8"/>
+                                            </Border>
+                                        </Grid>
+                                        <TextBlock x:Name="PlaybackStatusText"
+                                                   Text="USB 独占模式：点「开启手机声」自动静音手机外放并播到电脑"
+                                                   FontSize="11.5"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Margin="0,6,0,0"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </StackPanel>
+                                </Border>
 
-                <!-- RIGHT COLUMN: Live Mic Control + DSP + Extensible Roadmap -->
-                <StackPanel Grid.Column="2">
+                                <!-- Playback Volume + Live Meter -->
+                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="11,9"
+                                        Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="46"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="播放音量" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <Slider x:Name="SpeakerVolumeSlider" Grid.Column="1" Minimum="0" Maximum="200" Value="100"
+                                                    TickFrequency="10" IsSnapToTickEnabled="True"
+                                                    VerticalAlignment="Center" ValueChanged="SpeakerVolumeSlider_ValueChanged"/>
+                                            <TextBlock x:Name="SpeakerVolumeText" Grid.Column="2" Text="100%"
+                                                       HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                       FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        </Grid>
+                                        <Border x:Name="SpeakerMeterTrack"
+                                                Height="8"
+                                                Background="{DynamicResource ControlFillColorDefaultBrush}"
+                                                BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="4"
+                                                ClipToBounds="True">
+                                            <Border x:Name="SpeakerMeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="3">
+                                                <Border.Background>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                        <GradientStop Color="#38BDF8" Offset="0.0"/>
+                                                        <GradientStop Color="#0EA5E9" Offset="0.7"/>
+                                                        <GradientStop Color="#F59E0B" Offset="1.0"/>
+                                                    </LinearGradientBrush>
+                                                </Border.Background>
+                                            </Border>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
 
-                    <!-- Card 3: Live Mic Level & DSP -->
-                    <Border Style="{StaticResource FluentCard}" Margin="0,0,0,14">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <ui:SymbolIcon Symbol="Mic24" Margin="0,0,8,0"
-                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock Text="手机麦（手机麦克风 → 电脑虚拟麦）" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock x:Name="StreamDetailText"
-                                               Text="未开启手机麦（可独立开关）"
-                                               Style="{StaticResource CaptionText}"
-                                               TextTrimming="CharacterEllipsis"
-                                               Margin="0,2,0,0"/>
-                                </StackPanel>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:Button x:Name="ToggleMicButton"
-                                               Appearance="Primary"
-                                               Icon="{ui:SymbolIcon Mic20}"
-                                               Content="开启手机麦"
-                                               Padding="11,6"
-                                               Margin="0,0,6,0"
-                                               Click="ToggleMicButton_Click"/>
-                                    <ui:Button x:Name="MuteButton"
-                                               Appearance="Secondary"
-                                               Icon="{ui:SymbolIcon MicOff20}"
-                                               ToolTip="静音/取消静音手机麦"
-                                               Padding="9,6"
-                                               Click="MuteButton_Click"/>
-                                </StackPanel>
-                            </Grid>
-
-                            <!-- Live VU Level Meter -->
-                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
-                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="12,10"
-                                    Margin="0,0,0,14">
-                                <Grid>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="14"/>
-                                    </Grid.RowDefinitions>
-                                    <Grid Grid.Row="0" Margin="0,0,0,6">
-                                        <TextBlock Text="实时输入电平" Style="{StaticResource CaptionText}"/>
-                                        <TextBlock x:Name="MeterDbText"
-                                                   Text="-∞ dB"
-                                                   HorizontalAlignment="Right"
-                                                   FontFamily="Consolas"
-                                                   FontSize="12"
-                                                   FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                    </Grid>
-                                    <Border x:Name="MeterTrack"
-                                            Grid.Row="1"
-                                            Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                            BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                <!-- Mix Mode Segmented Row -->
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="电脑声音混音" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    <Border Grid.Column="1"
+                                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                             BorderThickness="1"
                                             CornerRadius="7"
-                                            ClipToBounds="True">
-                                        <Border x:Name="MeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="6">
-                                            <Border.Background>
-                                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                                    <GradientStop Color="#10B981" Offset="0.0"/>
-                                                    <GradientStop Color="#34D399" Offset="0.62"/>
-                                                    <GradientStop Color="#F59E0B" Offset="0.84"/>
-                                                    <GradientStop Color="#EF4444" Offset="1.0"/>
-                                                </LinearGradientBrush>
-                                            </Border.Background>
-                                        </Border>
+                                            Padding="2">
+                                        <UniformGrid Columns="3">
+                                            <RadioButton x:Name="MixModeMixRadio" Content="混音" GroupName="SpeakerMix"
+                                                         Style="{StaticResource MixSegmentRadioStyle}"
+                                                         ToolTip="手机声与电脑声音 100% 同步播放"
+                                                         Checked="MixModeRadio_Changed"/>
+                                            <RadioButton x:Name="MixModeDuckRadio" Content="闪避" GroupName="SpeakerMix"
+                                                         Style="{StaticResource MixSegmentRadioStyle}"
+                                                         ToolTip="播手机声时电脑背景音自动降到 30%"
+                                                         Checked="MixModeRadio_Changed"/>
+                                            <RadioButton x:Name="MixModeSoloRadio" Content="独享" GroupName="SpeakerMix"
+                                                         Style="{StaticResource MixSegmentRadioStyle}"
+                                                         ToolTip="播手机声时静音电脑其他软件"
+                                                         Checked="MixModeRadio_Changed"/>
+                                        </UniformGrid>
                                     </Border>
                                 </Grid>
-                            </Border>
 
-                            <!-- Sample Rate & Audio Source -->
-                            <Grid Margin="0,0,0,14">
+                                <!-- Permission hint when Android needs MediaProjection consent -->
+                                <Border x:Name="PlaybackPermissionBanner"
+                                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                                        BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,7"
+                                        Margin="0,0,0,10"
+                                        Visibility="Collapsed">
+                                    <TextBlock TextWrapping="Wrap"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                               Text="首次开启需手机授权：请在手机「手机互联」点击「授权共享手机声音」并点允许，授权后将自动出声。"/>
+                                </Border>
+
+                                <!-- Current Output Speaker Quick Row -->
+                                <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,7">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="DashboardSpeakerText"
+                                                   Text="输出：系统默认耳机/音箱"
+                                                   FontSize="11.5"
+                                                   VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                        <ui:Button Grid.Column="1"
+                                                   Appearance="Transparent"
+                                                   Content="切换声卡 →"
+                                                   FontSize="11"
+                                                   Padding="8,3"
+                                                   Margin="6,0,0,0"
+                                                   Click="GoToAudioTab_Click"/>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ==================== TAB 2: 设备与连接 (Bento Card Grid) ==================== -->
+            <ScrollViewer x:Name="TabDevicesView"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="18,2,18,12"
+                          Visibility="Collapsed">
+                <StackPanel>
+                    <!-- Row 0: Compact Summary Card (当前连接) -->
+                    <Border x:Name="CurrentConnectionSummaryCard"
+                            Style="{StaticResource FluentCard}"
+                            Padding="14,12"
+                            Margin="0,0,0,12">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,9">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:SymbolIcon Symbol="PlugConnected20" Margin="0,0,7,0"
+                                                   Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                    <TextBlock Text="当前连接" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <Border x:Name="CurrentDualChannelBadge"
+                                            Background="#2838BDF8"
+                                            BorderBrush="#9038BDF8"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Padding="8,2"
+                                            Margin="0,0,8,0"
+                                            VerticalAlignment="Center"
+                                            Visibility="Collapsed">
+                                        <TextBlock x:Name="CurrentDualChannelText"
+                                                   Text="双通道并行"
+                                                   FontSize="11"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#38BDF8"/>
+                                    </Border>
+                                    <ui:Button x:Name="InstallPhoneButton"
+                                               Appearance="Secondary"
+                                               Icon="{ui:SymbolIcon Phone20}"
+                                               Content="安装手机端"
+                                               FontSize="11.5"
+                                               Padding="9,3"
+                                               ToolTip="扫码无线下载安装手机端，或通过 USB 一键推送安装"
+                                               Click="InstallPhoneButton_Click"/>
+                                    <ui:Button x:Name="DisconnectAllButton"
+                                               Appearance="Secondary"
+                                               Icon="{ui:SymbolIcon PlugDisconnected16}"
+                                               Content="全部断开"
+                                               FontSize="11.5"
+                                               Padding="9,3"
+                                               Margin="8,0,0,0"
+                                               Visibility="Collapsed"
+                                               Click="DisconnectAllButton_Click"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="12"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="采样率" Style="{StaticResource CaptionText}" Margin="0,0,0,5"/>
-                                    <ComboBox x:Name="SampleRateCombo" SelectionChanged="MicFormat_SelectionChanged">
-                                        <ComboBoxItem Content="48000 Hz（推荐）" Tag="48000"/>
-                                        <ComboBoxItem Content="44100 Hz（标准）" Tag="44100"/>
-                                        <ComboBoxItem Content="16000 Hz（省带宽）" Tag="16000"/>
-                                    </ComboBox>
-                                </StackPanel>
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="手机端音源模式" Style="{StaticResource CaptionText}" Margin="0,0,0,5"/>
-                                    <ComboBox x:Name="AudioSourceCombo" SelectionChanged="MicFormat_SelectionChanged">
-                                        <ComboBoxItem Content="标准麦克风（推荐 · 防会议双重降噪）" Tag="mic"/>
-                                        <ComboBoxItem Content="原始未处理（RAW · 最纯净人声）" Tag="unprocessed"/>
-                                        <ComboBoxItem Content="语音识别（ASR · 清晰人声）" Tag="voice_recognition"/>
-                                        <ComboBoxItem Content="通话降噪（无降噪软件时才选）" Tag="voice_communication"/>
-                                    </ComboBox>
-                                </StackPanel>
+
+                                <!-- Current Mic Slot -->
+                                <Border Grid.Column="0"
+                                        Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,7">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ui:SymbolIcon Grid.Column="0" Symbol="Mic16" Margin="0,0,5,0" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="手机麦" FontSize="12" FontWeight="SemiBold"
+                                                   VerticalAlignment="Center" Margin="0,0,8,0"
+                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        <Ellipse x:Name="CurrentMicDot" Grid.Column="2" Width="7" Height="7" Fill="#94A3B8"
+                                                 VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBlock x:Name="CurrentMicSummaryText"
+                                                   Grid.Column="3"
+                                                   Text="未开启 · 预设 USB 有线"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Current Playback Slot -->
+                                <Border Grid.Column="2"
+                                        Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,7">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ui:SymbolIcon Grid.Column="0" Symbol="HeadphonesSoundWave20" Margin="0,0,5,0" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="手机声" FontSize="12" FontWeight="SemiBold"
+                                                   VerticalAlignment="Center" Margin="0,0,8,0"
+                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        <Ellipse x:Name="CurrentPlaybackDot" Grid.Column="2" Width="7" Height="7" Fill="#94A3B8"
+                                                 VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBlock x:Name="CurrentPlaybackSummaryText"
+                                                   Grid.Column="3"
+                                                   Text="未开启 · 预设 USB 独占"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </Grid>
+                                </Border>
                             </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Row 1: 3-Column Equal-Width Bento Cards (USB / Bluetooth / WiFi) -->
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Card 1: USB 有线 -->
+                        <Border x:Name="DeviceCardUsb" Grid.Column="0" Style="{StaticResource FluentCard}" Padding="14,12">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <!-- 1. Header + Status Pill -->
+                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:SymbolIcon Symbol="UsbPlug20" Margin="0,0,6,0"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="USB 有线" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Border x:Name="UsbStatusPill"
+                                            Grid.Column="2"
+                                            HorizontalAlignment="Right"
+                                            Background="#2894A3B8"
+                                            BorderBrush="#5A94A3B8"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="UsbStatusPillText"
+                                                   Text="检测中…"
+                                                   FontSize="11"
+                                                   FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Foreground="#94A3B8"/>
+                                    </Border>
+                                </Grid>
+
+                                <!-- 2. Concise 2-Line Description -->
+                                <TextBlock Grid.Row="1"
+                                           Text="插线即用、延迟最低（&lt;5ms），手机声支持自动静音外放，适合桌前稳定开会听歌。"
+                                           FontSize="11.5"
+                                           LineHeight="17"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,10"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+
+                                <!-- 3. Target Device Selector -->
+                                <Grid Grid.Row="2" Margin="0,0,0,10">
+                                    <ComboBox x:Name="AdbDeviceCombo"
+                                              DisplayMemberPath="DisplayName"
+                                              MinHeight="32"
+                                              SelectionChanged="AdbDeviceCombo_SelectionChanged"/>
+                                    <TextBlock x:Name="AdbDevicePlaceholder"
+                                               Text="未插线（插数据线自动识别）"
+                                               FontSize="11.5"
+                                               VerticalAlignment="Center"
+                                               Margin="10,0,28,0"
+                                               TextTrimming="CharacterEllipsis"
+                                               IsHitTestVisible="False"
+                                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                </Grid>
+
+                                <!-- 4. Bottom Equal-Width Dual Buttons -->
+                                <Grid Grid.Row="3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ui:Button x:Name="UsbUseMicButton"
+                                               Grid.Column="0"
+                                               HorizontalAlignment="Stretch"
+                                               Appearance="Secondary"
+                                               Content="用于手机麦"
+                                               Padding="6,6"
+                                               FontSize="12"
+                                               Click="UsbUseMicButton_Click"/>
+                                    <ui:Button x:Name="UsbUsePlaybackButton"
+                                               Grid.Column="2"
+                                               HorizontalAlignment="Stretch"
+                                               Appearance="Secondary"
+                                               Content="用于手机声"
+                                               Padding="6,6"
+                                               FontSize="12"
+                                               Click="UsbUsePlaybackButton_Click"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+
+                        <!-- Card 2: 蓝牙无线 -->
+                        <Border x:Name="DeviceCardBt" Grid.Column="2" Style="{StaticResource FluentCard}" Padding="14,12">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <!-- 1. Header + Status Pill -->
+                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:SymbolIcon Symbol="Bluetooth20" Margin="0,0,6,0"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="蓝牙无线" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Border x:Name="BtPreviewPill"
+                                            Grid.Column="2"
+                                            HorizontalAlignment="Right"
+                                            Background="#2894A3B8"
+                                            BorderBrush="#5A94A3B8"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="BtPreviewPillText"
+                                                   Text="检测中…"
+                                                   FontSize="11"
+                                                   FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Foreground="#94A3B8"/>
+                                    </Border>
+                                </Grid>
+
+                                <!-- 2. Concise 2-Line Description -->
+                                <TextBlock Grid.Row="1"
+                                           Text="摆脱数据线束缚，支持 48kHz 高清手机声与会议麦，适合随时拿手机走动使用。"
+                                           FontSize="11.5"
+                                           LineHeight="17"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,10"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+
+                                <!-- 3. Target Device Selector (+ Compact Quick Pair when no paired phone) -->
+                                <Grid Grid.Row="2" Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <Grid Grid.Column="0">
+                                        <ComboBox x:Name="BluetoothDeviceCombo"
+                                                  MinHeight="32"
+                                                  SelectionChanged="BluetoothDeviceCombo_SelectionChanged">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding IconGlyph}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsLikelyAccessory}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                        <TextBlock Grid.Column="2" Margin="6,0,0,0" FontSize="11" VerticalAlignment="Center"
+                                                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Text" Value=""/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsLikelyAccessory}" Value="True">
+                                                                            <Setter Property="Text" Value="（外设）"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <TextBlock x:Name="BtDevicePlaceholder"
+                                                   Text="暂无已配对手机"
+                                                   FontSize="11.5"
+                                                   VerticalAlignment="Center"
+                                                   Margin="10,0,28,0"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   IsHitTestVisible="False"
+                                                   Visibility="Collapsed"
+                                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                    </Grid>
+
+                                    <ui:Button x:Name="BtQuickPairButton"
+                                               Grid.Column="1"
+                                               Appearance="Secondary"
+                                               Icon="{ui:SymbolIcon Bluetooth20}"
+                                               Content="配对手机"
+                                               FontSize="11.5"
+                                               Padding="8,5"
+                                               Margin="6,0,0,0"
+                                               Visibility="Collapsed"
+                                               ToolTip="尚未配对手机，点击扫描附近手机完成配对"
+                                               Click="BtQuickPairButton_Click"/>
+                                </Grid>
+
+                                <!-- 4. Bottom Equal-Width Dual Buttons -->
+                                <Grid Grid.Row="3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ui:Button x:Name="BtUseMicButton"
+                                               Grid.Column="0"
+                                               HorizontalAlignment="Stretch"
+                                               Appearance="Secondary"
+                                               Content="用于手机麦"
+                                               Padding="6,6"
+                                               FontSize="12"
+                                               Click="BtUseMicButton_Click"/>
+                                    <ui:Button x:Name="BtUsePlaybackButton"
+                                               Grid.Column="2"
+                                               HorizontalAlignment="Stretch"
+                                               Appearance="Secondary"
+                                               Content="用于手机声"
+                                               Padding="6,6"
+                                               FontSize="12"
+                                               Click="BtUsePlaybackButton_Click"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+
+                        <!-- Card 3: 局域网 WiFi -->
+                        <Border x:Name="DeviceCardWifi" Grid.Column="4" Style="{StaticResource FluentCard}" Padding="14,12">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <!-- 1. Header + Status Pill -->
+                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:SymbolIcon Symbol="Wifi120" Margin="0,0,6,0"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="局域网 WiFi" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Border x:Name="WifiStatusPill"
+                                            Grid.Column="2"
+                                            HorizontalAlignment="Right"
+                                            Background="#2894A3B8"
+                                            BorderBrush="#5A94A3B8"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="WifiStatusPillText"
+                                                   Text="等待同网段手机"
+                                                   FontSize="11"
+                                                   FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Foreground="#94A3B8"/>
+                                    </Border>
+                                </Grid>
+
+                                <!-- 2. Concise 2-Line Description -->
+                                <TextBlock Grid.Row="1"
+                                           Text="无需蓝牙配对、音质无损高清，手机与电脑连在同一 WiFi 网段自动发现。"
+                                           FontSize="11.5"
+                                           LineHeight="17"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,10"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+
+                                <!-- 3. Target Device Selector -->
+                                <Grid Grid.Row="2" Margin="0,0,0,10">
+                                    <ComboBox x:Name="DiscoveredPhonesCombo"
+                                              DisplayMemberPath="DisplayLabel"
+                                              MinHeight="32"
+                                              SelectionChanged="DiscoveredPhonesCombo_SelectionChanged"/>
+                                    <TextBlock x:Name="DiscoveredPhonesPlaceholder"
+                                               Text="等待同网段手机自动发现"
+                                               FontSize="11.5"
+                                               VerticalAlignment="Center"
+                                               Margin="10,0,28,0"
+                                               TextTrimming="CharacterEllipsis"
+                                               IsHitTestVisible="False"
+                                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                </Grid>
+
+                                <!-- 4. Bottom Equal-Width Dual Buttons -->
+                                <Grid Grid.Row="3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ui:Button x:Name="WifiUseMicButton"
+                                               Grid.Column="0"
+                                               HorizontalAlignment="Stretch"
+                                               Appearance="Secondary"
+                                               Content="用于手机麦"
+                                               Padding="6,6"
+                                               FontSize="12"
+                                               Click="WifiUseMicButton_Click"/>
+                                    <ui:Button x:Name="WifiUsePlaybackButton"
+                                               Grid.Column="2"
+                                               HorizontalAlignment="Stretch"
+                                               Appearance="Secondary"
+                                               Content="用于手机声"
+                                               Padding="6,6"
+                                               FontSize="12"
+                                               Click="WifiUsePlaybackButton_Click"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <!-- Row 2: Collapsed Advanced Connection Options (2x2 Bento Grid when expanded) -->
+                    <Expander x:Name="AdvancedOptionsExpander"
+                              IsExpanded="False">
+                        <Expander.Header>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="Settings20" Margin="0,0,8,0"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                <TextBlock Text="高级连接与系统选项" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                <TextBlock Text=" · USB 工具 / 蓝牙配对与探测 / 局域网 IP 端口 / 通用与系统"
+                                           FontSize="11.5" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                            </StackPanel>
+                        </Expander.Header>
+
+                        <Grid Margin="2,8,2,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="12"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- Top-Left Bento Card: USB 工具 -->
+                            <Border x:Name="AdvancedUsbSection"
+                                    Grid.Row="0" Grid.Column="0"
+                                    Style="{StaticResource FluentCard}"
+                                    Padding="14,12">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                    </Grid.RowDefinitions>
+
+                                    <Grid Grid.Row="0" Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <ui:SymbolIcon Symbol="UsbPlug20" Margin="0,0,6,0"
+                                                           Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                            <TextBlock Text="USB 工具" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="AdbStatusText"
+                                                   Grid.Column="2"
+                                                   HorizontalAlignment="Right"
+                                                   VerticalAlignment="Center"
+                                                   Text="正在检测 USB / ADB 设备…"
+                                                   FontSize="11.5"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    </Grid>
+
+                                    <Grid Grid.Row="1" Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ui:Button Grid.Column="0"
+                                                   HorizontalAlignment="Stretch"
+                                                   Icon="{ui:SymbolIcon ArrowSync20}"
+                                                   Content="刷新 USB"
+                                                   Click="RefreshAdb_Click"/>
+                                        <ui:Button Grid.Column="2"
+                                                   HorizontalAlignment="Stretch"
+                                                   Icon="{ui:SymbolIcon Rocket20}"
+                                                   Content="拉起手机 App"
+                                                   Click="LaunchPhoneApp_Click"/>
+                                    </Grid>
+
+                                    <ui:Button x:Name="UsbAssistPairBtButton"
+                                               Grid.Row="2"
+                                               HorizontalAlignment="Stretch"
+                                               Appearance="Secondary"
+                                               Icon="{ui:SymbolIcon Bluetooth20}"
+                                               Content="有线一键辅助配对蓝牙"
+                                               Margin="0,0,0,10"
+                                               ToolTip="通过当前 USB 读取手机蓝牙并配对选中到蓝牙列表（不会强制断开正在运行的音频）"
+                                               Click="UsbAssistPairBtButton_Click"/>
+
+                                    <StackPanel Grid.Row="3" VerticalAlignment="Bottom">
+                                        <TextBlock Text="USB 手机声子模式" Style="{StaticResource CaptionText}" Margin="0,0,0,5"/>
+                                        <ComboBox x:Name="AdvancedUsbPlaybackModeCombo"
+                                                  MinHeight="30"
+                                                  SelectionChanged="AdvancedUsbPlaybackModeCombo_SelectionChanged">
+                                            <ComboBoxItem Content="USB 独占（推荐 · 自动静音手机外放，免授权弹窗）" Tag="usb_scrcpy"/>
+                                            <ComboBoxItem Content="USB 内录（48kHz 立体声，可指定电脑输出声卡）" Tag="usb_app"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <!-- Top-Right Bento Card: 蓝牙工具 -->
+                            <Border x:Name="AdvancedBtSection"
+                                    Grid.Row="0" Grid.Column="2"
+                                    Style="{StaticResource FluentCard}"
+                                    Padding="14,12">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
+                                        <ui:SymbolIcon Symbol="Bluetooth20" Margin="0,0,6,0"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="蓝牙工具" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <TextBlock x:Name="BtStatusText"
+                                               Text="手机已自动置顶，耳机/键鼠等外设自动沉底。"
+                                               Style="{StaticResource CaptionText}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,0,10"/>
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="8"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+
+                                        <ui:Button x:Name="FindOnlinePhoneButton"
+                                                   Grid.Row="0" Grid.Column="0"
+                                                   HorizontalAlignment="Stretch"
+                                                   Appearance="Primary"
+                                                   Icon="{ui:SymbolIcon Search20}"
+                                                   Content="自动寻找在线手机"
+                                                   FontSize="12"
+                                                   Padding="8,6"
+                                                   ToolTip="免 ADB 并行探测已配对手机，自动选中在线手机（不会打断当前音频）"
+                                                   Click="FindOnlinePhone_Click"/>
+                                        <ui:Button x:Name="ScanPairPhoneButton"
+                                                   Grid.Row="0" Grid.Column="2"
+                                                   HorizontalAlignment="Stretch"
+                                                   Appearance="Secondary"
+                                                   Icon="{ui:SymbolIcon Bluetooth20}"
+                                                   Content="扫描附近手机并配对"
+                                                   FontSize="12"
+                                                   Padding="8,6"
+                                                   ToolTip="应用内扫描附近未配对手机，核对 6 位配对码完成配对"
+                                                   Click="ScanPairPhone_Click"/>
+
+                                        <ui:Button Grid.Row="2" Grid.Column="0"
+                                                   HorizontalAlignment="Stretch"
+                                                   Icon="{ui:SymbolIcon ArrowSync20}"
+                                                   Content="刷新已配对"
+                                                   FontSize="12"
+                                                   Padding="8,6"
+                                                   Click="RefreshBluetooth_Click"/>
+                                        <ui:Button Grid.Row="2" Grid.Column="2"
+                                                   HorizontalAlignment="Stretch"
+                                                   Icon="{ui:SymbolIcon Settings20}"
+                                                   Content="Windows 蓝牙设置"
+                                                   FontSize="12"
+                                                   Padding="8,6"
+                                                   Click="OpenBluetoothSettings_Click"/>
+                                    </Grid>
+
+                                    <!-- 3-step no-ADB guide banner -->
+                                    <Border x:Name="BtGuideBanner"
+                                            Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                                            BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="10,8"
+                                            Visibility="Collapsed">
+                                        <StackPanel>
+                                            <TextBlock Text="无 ADB 蓝牙连接 3 步指引："
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                            <TextBlock Text="1. 手机开启蓝牙并停留在蓝牙页面保持可被发现"
+                                                       FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <TextBlock Text="2. 点「扫描附近手机并配对」核对 6 位配对码完成配对"
+                                                       FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <TextBlock Text="3. 手机端打开「手机互联」点「启动服务」，再点上方卡片切换通道"
+                                                       FontSize="11" TextWrapping="Wrap" Margin="0,1,0,0"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Bottom-Left Bento Card: 局域网工具 -->
+                            <Border x:Name="AdvancedWifiSection"
+                                    Grid.Row="2" Grid.Column="0"
+                                    Style="{StaticResource FluentCard}"
+                                    Padding="14,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <ui:SymbolIcon Symbol="Wifi120" Margin="0,0,6,0"
+                                                           Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                            <TextBlock Text="局域网工具" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="DiscoveryCountText"
+                                                   HorizontalAlignment="Right"
+                                                   VerticalAlignment="Center"
+                                                   Text="0 台在线"
+                                                   Style="{StaticResource CaptionText}"/>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="84"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ui:TextBox x:Name="WifiHostBox" Grid.Column="0"
+                                                    PlaceholderText="手动 IP（如 192.168.1.88）"
+                                                    LostFocus="WifiInput_LostFocus"/>
+                                        <ui:TextBox x:Name="WifiPortBox" Grid.Column="2" Text="28860" PlaceholderText="端口"
+                                                    LostFocus="WifiInput_LostFocus"/>
+                                    </Grid>
+
+                                    <ui:Button x:Name="ProbeLanButton"
+                                               HorizontalAlignment="Stretch"
+                                               Appearance="Secondary"
+                                               Icon="{ui:SymbolIcon PlugConnected20}"
+                                               Content="探测局域网连通"
+                                               Click="ProbeLanButton_Click"/>
+
+                                    <TextBlock x:Name="LanProbeResultText"
+                                               Text=""
+                                               FontSize="11.5"
+                                               TextWrapping="Wrap"
+                                               Margin="0,7,0,0"
+                                               Visibility="Collapsed"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Bottom-Right Bento Card: 通用与系统 -->
+                            <Border x:Name="DeviceCardCommon"
+                                    Grid.Row="2" Grid.Column="2"
+                                    Style="{StaticResource FluentCard}"
+                                    Padding="14,12">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,10">
+                                        <ui:SymbolIcon Symbol="Settings20" Margin="0,0,6,0"
+                                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="通用与系统" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Row="1">
+                                        <ui:ToggleSwitch x:Name="AutoReconnectCheck"
+                                                         Content="断线自动重连"
+                                                         IsChecked="True"
+                                                         Margin="0,0,0,8"
+                                                         Checked="AutoReconnect_Changed"
+                                                         Unchecked="AutoReconnect_Changed"/>
+
+                                        <ui:ToggleSwitch x:Name="AutoStartCheck"
+                                                         Content="开机静默驻留托盘"
+                                                         Margin="0,0,0,8"
+                                                         ToolTip="开机自动在后台托盘待命，随时通过全局快捷键一键开麦"
+                                                         Checked="AutoStart_Changed"
+                                                         Unchecked="AutoStart_Changed"/>
+
+                                        <TextBlock Text="仅切换设备或刷新列表不会中断正在运行的音频；关闭窗口默认最小化到托盘。"
+                                                   FontSize="11.5"
+                                                   LineHeight="17"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,10"
+                                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                    </StackPanel>
+
+                                    <Grid Grid.Row="2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ui:Button Grid.Column="0"
+                                                   HorizontalAlignment="Stretch"
+                                                   Appearance="Secondary"
+                                                   Icon="{ui:SymbolIcon Keyboard20}"
+                                                   Content="全局快捷键"
+                                                   FontSize="12"
+                                                   Padding="8,6"
+                                                   ToolTip="查看当前生效的后台全局快捷键"
+                                                   Click="ToolsHotkeys_Click"/>
+                                        <ui:Button Grid.Column="2"
+                                                   HorizontalAlignment="Stretch"
+                                                   Appearance="Secondary"
+                                                   Icon="{ui:SymbolIcon Power20}"
+                                                   Content="彻底退出"
+                                                   FontSize="12"
+                                                   Padding="8,6"
+                                                   ToolTip="断开所有音频通道并彻底退出程序（托盘右键同样可用）"
+                                                   Click="ExitButton_Click"/>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Expander>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ==================== TAB 3: 拾音与声卡 (2x2 Bento Card Grid) ==================== -->
+            <ScrollViewer x:Name="TabAudioView"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="18,2,18,12"
+                          Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="12"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Top-Left Bento Card: 拾音基础 -->
+                    <Border x:Name="AudioCardDsp"
+                            Grid.Row="0" Grid.Column="0"
+                            Style="{StaticResource FluentCard}"
+                            Padding="14,12">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <ui:SymbolIcon Symbol="Mic24" Margin="0,0,7,0"
+                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                <TextBlock Text="拾音基础" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                            </StackPanel>
+
+                            <TextBlock Text="采样率（蓝牙通道自动限 16kHz 保稳定）" Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="SampleRateCombo" Margin="0,0,0,10" SelectionChanged="MicFormat_SelectionChanged">
+                                <ComboBoxItem Content="48000 Hz（推荐）" Tag="48000"/>
+                                <ComboBoxItem Content="44100 Hz（标准）" Tag="44100"/>
+                                <ComboBoxItem Content="16000 Hz（省带宽）" Tag="16000"/>
+                            </ComboBox>
+
+                            <TextBlock Text="手机端音源模式" Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="AudioSourceCombo" Margin="0,0,0,11" SelectionChanged="MicFormat_SelectionChanged">
+                                <ComboBoxItem Content="标准麦克风（推荐 · 防会议双重降噪）" Tag="mic"/>
+                                <ComboBoxItem Content="原始未处理（RAW · 最纯净人声）" Tag="unprocessed"/>
+                                <ComboBoxItem Content="语音识别（ASR · 清晰人声）" Tag="voice_recognition"/>
+                                <ComboBoxItem Content="通话降噪（无降噪软件时才选）" Tag="voice_communication"/>
+                            </ComboBox>
 
                             <ui:ToggleSwitch x:Name="BypassPhoneEffectsCheck"
-                                             Content="会议直通（关闭手机端降噪/AEC，交给腾讯会议统一降噪）"
+                                             Content="会议直通（交给腾讯会议统一降噪）"
+                                             ToolTip="关闭手机端降噪/AEC，交给腾讯会议统一降噪"
                                              IsChecked="True"
-                                             Margin="0,0,0,12"
+                                             Margin="0,0,0,8"
                                              Checked="BypassPhoneEffects_Changed"
                                              Unchecked="BypassPhoneEffects_Changed"/>
 
-                            <!-- DSP Sliders -->
-                            <Grid Margin="0,0,0,10">
+                            <ui:ToggleSwitch x:Name="MonitorCheck"
+                                             Content="耳返监听（平时请关闭防啸叫）"
+                                             ToolTip="实时监听手机麦，平时请关闭防啸叫"
+                                             Checked="MonitorCheck_Changed"
+                                             Unchecked="MonitorCheck_Changed"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Top-Right Bento Card: 调音与延迟 -->
+                    <Border x:Name="AudioCardTuning"
+                            Grid.Row="0" Grid.Column="2"
+                            Style="{StaticResource FluentCard}"
+                            Padding="14,12">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,12">
+                                <ui:SymbolIcon Symbol="Options24" Margin="0,0,7,0"
+                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                <TextBlock Text="调音与延迟" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                            </StackPanel>
+
+                            <Grid Grid.Row="1" Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="92"/>
+                                    <ColumnDefinition Width="82"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="58"/>
+                                    <ColumnDefinition Width="52"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="麦克风增益" VerticalAlignment="Center" FontSize="12.5"
+                                <TextBlock Text="麦克风增益" VerticalAlignment="Center" FontSize="12"
                                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                <Slider x:Name="GainSlider" Grid.Column="1" Minimum="0" Maximum="300" Value="100"
+                                <Slider x:Name="GainSlider" Grid.Column="1" Minimum="0" Maximum="300" Value="140"
                                         TickFrequency="10" IsSnapToTickEnabled="True"
                                         VerticalAlignment="Center" ValueChanged="DspSlider_ValueChanged"/>
-                                <TextBlock x:Name="GainValueText" Grid.Column="2" Text="100%"
+                                <TextBlock x:Name="GainValueText" Grid.Column="2" Text="140%"
                                            HorizontalAlignment="Right" VerticalAlignment="Center"
                                            FontFamily="Consolas" FontSize="12"
                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                             </Grid>
 
-                            <Grid Margin="0,0,0,10">
+                            <Grid Grid.Row="2" Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="92"/>
+                                    <ColumnDefinition Width="82"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="58"/>
+                                    <ColumnDefinition Width="52"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="噪声门阈值" VerticalAlignment="Center" FontSize="12.5"
+                                <TextBlock Text="噪声门阈值" VerticalAlignment="Center" FontSize="12"
                                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                 <Slider x:Name="NoiseGateSlider" Grid.Column="1" Minimum="-60" Maximum="-20" Value="-60"
                                         TickFrequency="2" IsSnapToTickEnabled="True"
@@ -608,225 +1681,298 @@
                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                             </Grid>
 
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="92"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="延迟档位" VerticalAlignment="Center" FontSize="12.5"
-                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                <ComboBox x:Name="LatencyProfileCombo" Grid.Column="1" SelectionChanged="LatencyProfileCombo_SelectionChanged">
-                                    <ComboBoxItem Content="USB 低延迟（10ms 分片 / WASAPI 15ms / 目标 30ms）" Tag="ultra"/>
-                                    <ComboBoxItem Content="清晰稳定（推荐 · 10ms 分片 / WASAPI 20ms / 目标 45ms）" Tag="balanced"/>
-                                    <ComboBoxItem Content="无线抗抖动（20ms 分片 / WASAPI 25ms / 目标 80ms，蓝牙推荐）" Tag="stable"/>
+                            <StackPanel Grid.Row="3" Margin="0,0,0,12">
+                                <TextBlock Text="延迟档位" Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
+                                <ComboBox x:Name="LatencyProfileCombo" SelectionChanged="LatencyProfileCombo_SelectionChanged">
+                                    <ComboBoxItem Content="USB 低延迟（10ms 分片 / 目标 30ms）" Tag="ultra"/>
+                                    <ComboBoxItem Content="清晰稳定（推荐 · 10ms 分片 / 目标 45ms）" Tag="balanced"/>
+                                    <ComboBoxItem Content="无线抗抖动（蓝牙推荐 · 目标 80ms）" Tag="stable"/>
                                 </ComboBox>
-                            </Grid>
+                            </StackPanel>
 
-                            <Grid Margin="0,0,0,12">
+                            <Grid Grid.Row="4" VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="92"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="58"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="目标缓冲延迟" VerticalAlignment="Center" FontSize="12.5"
-                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                <Slider x:Name="LatencySlider" Grid.Column="1" Minimum="15" Maximum="160" Value="18"
-                                        TickFrequency="5" IsSnapToTickEnabled="True"
-                                        VerticalAlignment="Center" ValueChanged="DspSlider_ValueChanged"/>
-                                <TextBlock x:Name="LatencyValueText" Grid.Column="2" Text="18 ms"
-                                           HorizontalAlignment="Right" VerticalAlignment="Center"
-                                           FontFamily="Consolas" FontSize="12"
-                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                            </Grid>
-
-                            <!-- Telemetry Bar -->
-                            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
-                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="10,7">
-                                <TextBlock x:Name="TelemetryText"
-                                           Text="RTT: -- ms   |   缓冲: -- ms   |   码率: -- kbps   |   帧: 0"
-                                           FontFamily="Consolas"
-                                           FontSize="11.5"
-                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                            </Border>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Card 4: Phone Media Audio -> PC Speaker -->
-                    <Border Style="{StaticResource FluentCard}">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <ui:SymbolIcon Symbol="HeadphonesSoundWave24" Margin="0,0,8,0"
-                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock Text="手机声（手机声音 → 电脑扬声器）" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock x:Name="PlaybackStatusText"
-                                               Text="USB 独占模式：点「开启手机声」自动静音手机外放并播到电脑"
-                                               Style="{StaticResource CaptionText}"
-                                               TextTrimming="CharacterEllipsis"
-                                               Margin="0,2,0,0"/>
-                                </StackPanel>
-                                <ui:Button x:Name="TogglePlaybackButton"
-                                           Grid.Column="2"
-                                           Appearance="Primary"
-                                           Icon="{ui:SymbolIcon Play20}"
-                                           Content="开启手机声"
-                                           Padding="12,6"
-                                           Click="TogglePlaybackButton_Click"/>
-                            </Grid>
-
-                            <!-- Playback Engine Selector (USB Exclusive scrcpy vs App Capture) -->
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="72"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="采集模式" VerticalAlignment="Center" FontSize="12.5"
-                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                <ComboBox x:Name="PlaybackEngineCombo" Grid.Column="1" SelectionChanged="PlaybackEngineCombo_SelectionChanged">
-                                    <ComboBoxItem Content="USB 独占模式（自动静音手机外放 · 免授权弹窗 · 推荐）" Tag="scrcpy"/>
-                                    <ComboBoxItem Content="App 内录模式（无线可用 · 可自选电脑输出声卡）" Tag="app"/>
-                                </ComboBox>
-                            </Grid>
-
-                            <!-- Speaker device selector + Mix Mode -->
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="55*"/>
-                                    <ColumnDefinition Width="8"/>
-                                    <ColumnDefinition Width="45*"/>
-                                    <ColumnDefinition Width="8"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock x:Name="SpeakerDeviceCaption" Text="电脑播放设备（独占模式走系统默认耳机/音箱）" Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
-                                    <ComboBox x:Name="SpeakerDeviceCombo"
-                                              DisplayMemberPath="FriendlyName"
-                                              SelectionChanged="SpeakerDeviceCombo_SelectionChanged"/>
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="电脑声音混音模式" Style="{StaticResource CaptionText}" Margin="0,0,0,4"/>
-                                    <ComboBox x:Name="SpeakerMixModeCombo" SelectionChanged="SpeakerMixModeCombo_SelectionChanged">
-                                        <ComboBoxItem Content="混音（手机 + 电脑 100%）" Tag="mix"/>
-                                        <ComboBoxItem Content="闪避（电脑背景音降到 30%）" Tag="duck"/>
-                                        <ComboBoxItem Content="独享（静音电脑其他软件）" Tag="solo"/>
-                                    </ComboBox>
-                                </StackPanel>
-
-                                <ui:Button x:Name="SpeakerMuteButton"
-                                           Grid.Column="4"
-                                           VerticalAlignment="Bottom"
-                                           Appearance="Secondary"
-                                           Icon="{ui:SymbolIcon Speaker220}"
-                                           ToolTip="静音/取消静音手机声音播放"
-                                           Click="SpeakerMuteButton_Click"/>
-                            </Grid>
-
-                            <!-- Phone audio level meter + volume -->
-                            <Grid Margin="0,0,0,8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="72"/>
+                                    <ColumnDefinition Width="82"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="52"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="播放音量" VerticalAlignment="Center" FontSize="12.5"
+                                <TextBlock Text="目标缓冲延迟" VerticalAlignment="Center" FontSize="12"
                                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                                <Slider x:Name="SpeakerVolumeSlider" Grid.Column="1" Minimum="0" Maximum="200" Value="100"
-                                        TickFrequency="10" IsSnapToTickEnabled="True"
-                                        VerticalAlignment="Center" ValueChanged="SpeakerVolumeSlider_ValueChanged"/>
-                                <TextBlock x:Name="SpeakerVolumeText" Grid.Column="2" Text="100%"
+                                <Slider x:Name="LatencySlider" Grid.Column="1" Minimum="15" Maximum="160" Value="45"
+                                        TickFrequency="5" IsSnapToTickEnabled="True"
+                                        VerticalAlignment="Center" ValueChanged="DspSlider_ValueChanged"/>
+                                <TextBlock x:Name="LatencyValueText" Grid.Column="2" Text="45 ms"
                                            HorizontalAlignment="Right" VerticalAlignment="Center"
                                            FontFamily="Consolas" FontSize="12"
                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                             </Grid>
+                        </Grid>
+                    </Border>
 
-                            <!-- Live Phone Audio Level Bar -->
-                            <Border x:Name="SpeakerMeterTrack"
-                                    Height="8"
-                                    Background="{DynamicResource ControlFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource ControlElevationBorderBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="4"
-                                    ClipToBounds="True"
-                                    Margin="0,0,0,8">
-                                <Border x:Name="SpeakerMeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="3">
-                                    <Border.Background>
-                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                            <GradientStop Color="#38BDF8" Offset="0.0"/>
-                                            <GradientStop Color="#0EA5E9" Offset="0.7"/>
-                                            <GradientStop Color="#F59E0B" Offset="1.0"/>
-                                        </LinearGradientBrush>
-                                    </Border.Background>
+                    <!-- Bottom-Left Bento Card: 虚拟麦克风路由（VB-CABLE） -->
+                    <Border x:Name="AudioCardVirtualMic"
+                            Grid.Row="2" Grid.Column="0"
+                            Style="{StaticResource FluentCard}"
+                            Padding="14,12">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" Margin="0,0,0,9">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ui:SymbolIcon Symbol="MicSparkle24" Margin="0,0,7,0"
+                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="虚拟麦克风路由（VB-CABLE）" Style="{StaticResource SectionTitle}"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock x:Name="VirtualCableStatusText" Grid.Column="2"
+                                           Text="检测中…" FontSize="11.5" FontWeight="SemiBold"
+                                           Margin="6,0,0,0"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                            </Grid>
+
+                            <StackPanel Grid.Row="1" Margin="0,0,0,9">
+                                <TextBlock Text="1. 手机麦写入目标（选择带 ★ 的虚拟声卡）："
+                                           Style="{StaticResource CaptionText}" Margin="0,0,0,5"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="OutputDeviceCombo"
+                                              Grid.Column="0"
+                                              DisplayMemberPath="DisplayLabel"
+                                              SelectionChanged="OutputDeviceCombo_SelectionChanged"/>
+                                    <ui:Button Grid.Column="2"
+                                               Icon="{ui:SymbolIcon ArrowSync20}"
+                                               Content="刷新声卡"
+                                               Padding="9,5"
+                                               Click="RefreshAudioDevices_Click"/>
+                                </Grid>
+                            </StackPanel>
+
+                            <StackPanel Grid.Row="2">
+                                <Border x:Name="PairedMicCard"
+                                        Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}"
+                                        BorderBrush="{DynamicResource SystemFillColorSuccessBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,8"
+                                        Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                            <TextBlock Text="2. 在腾讯会议 / 微信 / OBS 中选此麦克风："
+                                                       FontSize="11"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            <TextBlock x:Name="PairedMicNameText"
+                                                       Text="CABLE Output (VB-Audio Virtual Cable)"
+                                                       FontSize="12.5"
+                                                       FontWeight="Bold"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                                       Margin="0,2,0,0"
+                                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        </StackPanel>
+                                        <ui:Button Grid.Column="1"
+                                                   Appearance="Secondary"
+                                                   Icon="{ui:SymbolIcon Copy16}"
+                                                   Content="复制"
+                                                   FontSize="11.5"
+                                                   Padding="8,5"
+                                                   VerticalAlignment="Center"
+                                                   ToolTip="复制虚拟麦克风完整名称"
+                                                   Click="CopyMicName_Click"/>
+                                    </Grid>
                                 </Border>
-                            </Border>
 
-                            <!-- Permission hint when phone needs MediaProjection consent -->
-                            <Border x:Name="PlaybackPermissionBanner"
-                                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                                    BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                                <Border x:Name="NonVirtualHintBanner"
+                                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                                        BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,8"
+                                        Margin="0,0,0,8"
+                                        Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock x:Name="NonVirtualHintText"
+                                                   TextWrapping="Wrap"
+                                                   FontSize="11.5"
+                                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                                   Text="当前未检测到虚拟声卡，请安装免费的 VB-CABLE。"/>
+                                        <WrapPanel Margin="0,7,0,0">
+                                            <ui:Button x:Name="FixDefaultSpeakerButton"
+                                                       Content="一键切回默认扬声器"
+                                                       Icon="{ui:SymbolIcon Speaker220}"
+                                                       Appearance="Primary"
+                                                       FontSize="11.5"
+                                                       Padding="9,5"
+                                                       Margin="0,0,8,4"
+                                                       Visibility="Collapsed"
+                                                       Click="FixDefaultSpeaker_Click"/>
+                                            <ui:Button x:Name="InstallVbCableButton"
+                                                       Content="一键安装 VB-CABLE（免费 1:1 虚拟声卡）"
+                                                       Icon="{ui:SymbolIcon ArrowDownload20}"
+                                                       Appearance="Primary"
+                                                       FontSize="11.5"
+                                                       Padding="9,5"
+                                                       Margin="0,0,0,4"
+                                                       Click="OpenVbCablePage_Click"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <ui:Button x:Name="AudioTabManageVbCableButton"
+                                       Grid.Row="3"
+                                       HorizontalAlignment="Stretch"
+                                       Appearance="Secondary"
+                                       Icon="{ui:SymbolIcon Wrench20}"
+                                       Content="修复 VB-CABLE"
+                                       FontSize="12"
+                                       Padding="10,6"
+                                       ToolTip="查看或重新安装 VB-CABLE 虚拟声卡（自动保护 Windows 默认扬声器）"
+                                       Visibility="Collapsed"
+                                       Click="OpenVbCablePage_Click"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- Bottom-Right Bento Card: 电脑播放与试音 -->
+                    <Border x:Name="AudioCardSpeaker"
+                            Grid.Row="2" Grid.Column="2"
+                            Style="{StaticResource FluentCard}"
+                            Padding="14,12">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,9">
+                                <ui:SymbolIcon Symbol="Speaker224" Margin="0,0,7,0"
+                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                <TextBlock Text="电脑播放与试音" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Row="1" Margin="0,0,0,10">
+                                <TextBlock Text="手机声电脑播放设备（耳机 / 音箱 · USB 独占走系统默认）："
+                                           Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"
+                                           ToolTip="USB 内录 / 局域网 / 蓝牙手机声及试音回放均输出到此设备；USB 独占走系统默认播放设备"
+                                           Margin="0,0,0,5"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="SpeakerDeviceCombo"
+                                              Grid.Column="0"
+                                              DisplayMemberPath="FriendlyName"
+                                              SelectionChanged="SpeakerDeviceCombo_SelectionChanged"/>
+                                    <ui:Button Grid.Column="2"
+                                               Icon="{ui:SymbolIcon ArrowSync20}"
+                                               Content="刷新声卡"
+                                               Padding="9,5"
+                                               Click="RefreshAudioDevices_Click"/>
+                                </Grid>
+                            </StackPanel>
+
+                            <Border Grid.Row="2"
+                                    Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                     BorderThickness="1"
                                     CornerRadius="8"
                                     Padding="10,8"
-                                    Visibility="Collapsed">
-                                <TextBlock TextWrapping="Wrap"
-                                           FontSize="12"
-                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                                           Text="首次开启需要手机授权：请在手机「手机互联」界面点击「授权共享手机声音」并在系统弹窗中点允许，授权后电脑会自动开始出声。"/>
+                                    Margin="0,0,0,10"
+                                    VerticalAlignment="Top">
+                                <StackPanel>
+                                    <TextBlock Text="混音模式说明（可在「主控台」一键切换）"
+                                               FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                    <TextBlock Text="• 混音：手机声与电脑声音 100% 同步播放"
+                                               FontSize="11.5" Margin="0,0,0,2"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    <TextBlock Text="• 闪避：播手机声时电脑背景音自动降至 30%"
+                                               FontSize="11.5" Margin="0,0,0,2"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    <TextBlock Text="• 独享：播手机声时静音电脑其他软件"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
                             </Border>
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-            </Grid>
-        </ScrollViewer>
 
-        <!-- Bottom Status Bar -->
-        <Border Grid.Row="2"
+                            <Grid Grid.Row="3">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ui:Button Grid.Column="0"
+                                           HorizontalAlignment="Stretch"
+                                           Appearance="Primary"
+                                           Icon="{ui:SymbolIcon Record20}"
+                                           Content="试音（自动开麦）"
+                                           FontSize="12"
+                                           Padding="8,6"
+                                           ToolTip="自动开麦录 3 秒并回放，快速检验手机麦与虚拟声卡效果"
+                                           Click="ToolsMicTest_Click"/>
+                                <ui:Button Grid.Column="2"
+                                           HorizontalAlignment="Stretch"
+                                           Appearance="Secondary"
+                                           Icon="{ui:SymbolIcon FolderOpen20}"
+                                           Content="录音目录"
+                                           FontSize="12"
+                                           Padding="8,6"
+                                           ToolTip="打开试音录音文件所在文件夹"
+                                           Click="OpenRecordingsButton_Click"/>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- Row 3: Minimal Bottom Status Bar -->
+        <Border Grid.Row="3"
                 Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0"
-                Padding="20,8">
+                Padding="18,7">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                    <TextBlock x:Name="FooterLogText"
-                               Text="提示：关闭窗口将最小化到右下角系统托盘，右键托盘图标可静音或完全退出。"
-                               Style="{StaticResource CaptionText}"
-                               TextTrimming="CharacterEllipsis"/>
-                    <TextBlock x:Name="HotkeyHintText"
-                               Text="快捷键：Ctrl+Alt+Q 手机麦 · Ctrl+Alt+S 手机声 · Ctrl+Alt+P 主窗口"
-                               FontSize="11"
-                               Margin="0,2,0,0"
-                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                               TextTrimming="CharacterEllipsis"/>
-                </StackPanel>
-                <CheckBox x:Name="AutoStartCheck"
-                          Grid.Column="1"
-                          Content="开机静默驻留托盘"
-                          FontSize="12"
-                          VerticalAlignment="Center"
-                          Margin="0,0,12,0"
-                          ToolTip="开机自动在右下角托盘静默运行，突然开会时直接按 Ctrl+Alt+M 一键开麦"
-                          Checked="AutoStartCheck_Changed"
-                          Unchecked="AutoStartCheck_Changed"/>
-                <ui:Button Grid.Column="2"
-                           Appearance="Transparent"
-                           Content="退出程序"
-                           Padding="10,4"
-                           FontSize="12"
-                           Click="ExitButton_Click"/>
+                <TextBlock x:Name="FooterLogText"
+                           Grid.Column="0"
+                           Text="就绪：关闭窗口将最小化至托盘；主控台可为手机麦和手机声分别选择独立连接通道。"
+                           FontSize="11.5"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                           Margin="0,0,14,0"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                <TextBlock x:Name="HotkeyHintText"
+                           Grid.Column="1"
+                           Text="Ctrl+Alt+Q 麦 · Ctrl+Alt+S 声 · Ctrl+Alt+P 窗口"
+                           FontSize="11.5"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
             </Grid>
         </Border>
     </Grid>

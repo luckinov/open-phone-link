@@ -1,0 +1,109 @@
+<ui:FluentWindow x:Class="PhoneBridgePc.UI.MicTestDialog"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="虚拟麦克风试音工具"
+                 Icon="pack://application:,,,/Assets/app.ico"
+                 Width="500" Height="390"
+                 MinWidth="450" MinHeight="350"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 WindowCornerPreference="Round"
+                 WindowStartupLocation="CenterOwner"
+                 FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0"
+                     Title="虚拟麦克风试音 · 录 3 秒回放检验"
+                     ShowMaximize="False"
+                     ShowMinimize="False"
+                     Height="42"/>
+
+        <StackPanel Grid.Row="1" Margin="20,10,20,12">
+            <!-- Virtual Mic Info Card -->
+            <Border Style="{StaticResource FluentCard}" Padding="14,12" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="待检验的虚拟麦克风回路"
+                               Style="{StaticResource CaptionText}"
+                               Margin="0,0,0,4"/>
+                    <TextBlock x:Name="VirtualMicInfoText"
+                               Text="CABLE Output (VB-Audio Virtual Cable)"
+                               FontSize="14"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    <TextBlock Text="点击下方「开始试音」会自动解除电脑静音、联动开启手机麦，从虚拟麦录 3 秒人声并立即回放。"
+                               Style="{StaticResource CaptionText}"
+                               TextWrapping="Wrap"
+                               Margin="0,5,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Playback Speaker Selector -->
+            <StackPanel Margin="0,0,0,12">
+                <TextBlock Text="选择回放检验的耳机 / 音箱："
+                           Style="{StaticResource CaptionText}"
+                           Margin="0,0,0,6"/>
+                <ComboBox x:Name="PlaybackSpeakerCombo"
+                          DisplayMemberPath="FriendlyName"
+                          SelectionChanged="PlaybackSpeakerCombo_SelectionChanged"/>
+            </StackPanel>
+
+            <!-- Live Test Result Box -->
+            <Border Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="12,10">
+                <TextBlock x:Name="ResultStatusText"
+                           Text="就绪：请选好上方耳机/音箱，点击「开始 3 秒试音」并对着手机正常说话。"
+                           FontSize="12.5"
+                           TextWrapping="Wrap"
+                           MinHeight="46"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+            </Border>
+        </StackPanel>
+
+        <!-- Footer Action Bar -->
+        <Border Grid.Row="2"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="20,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <ui:Button Grid.Column="0"
+                           Appearance="Secondary"
+                           Icon="{ui:SymbolIcon FolderOpen20}"
+                           Content="打开录音目录"
+                           Click="OpenFolder_Click"/>
+
+                <ui:Button x:Name="StartTestButton"
+                           Grid.Column="2"
+                           Appearance="Primary"
+                           Icon="{ui:SymbolIcon Record20}"
+                           Content="开始 3 秒试音"
+                           Padding="14,6"
+                           Click="StartTest_Click"/>
+
+                <ui:Button Grid.Column="4"
+                           Appearance="Transparent"
+                           Content="关闭"
+                           Padding="12,6"
+                           Click="Close_Click"/>
+            </Grid>
+        </Border>
+    </Grid>
+</ui:FluentWindow>

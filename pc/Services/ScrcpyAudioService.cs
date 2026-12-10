@@ -24,6 +24,7 @@ public sealed class ScrcpyAudioService : IDisposable
     private string? _activeSerial;
     private string? _activeAdbPath;
     private bool _running;
+    private int _launchGeneration;
     private string _statusText = "就绪（USB 独占模式：自动静音手机外放，无需手机授权弹窗）";
     private float _targetVolume = 1.0f;
     private bool _targetMuted;
@@ -131,10 +132,40 @@ public sealed class ScrcpyAudioService : IDisposable
         return null;
     }
 
+    public async Task<(bool Ok, string Message)> StartAsync()
+    {
+        var snap = _adb.Snapshot;
+        if (snap.StatusCode != "ready" || string.IsNullOrWhiteSpace(snap.ActiveSerial))
+        {
+            snap = await _adb.RefreshNowAsync().ConfigureAwait(false);
+        }
+
+        return StartWithSnapshot(snap);
+    }
+
     public (bool Ok, string Message) Start()
+    {
+        var snap = _adb.Snapshot;
+        if (snap.StatusCode != "ready" || string.IsNullOrWhiteSpace(snap.ActiveSerial))
+        {
+            try
+            {
+                snap = _adb.RefreshNowAsync().GetAwaiter().GetResult();
+            }
+            catch
+            {
+                snap = _adb.Snapshot;
+            }
+        }
+
+        return StartWithSnapshot(snap);
+    }
+
+    private (bool Ok, string Message) StartWithSnapshot(Models.AdbStateSnapshot snap)
     {
         lock (_lock)
         {
+            var generation = ++_launchGeneration;
             StopLocked(emitEvent: false);
             CleanupOrphanScrcpyProcesses();
 
@@ -146,125 +177,266 @@ public sealed class ScrcpyAudioService : IDisposable
                 return (false, err);
             }
 
-            var snap = _adb.Snapshot;
-            var serial = snap.ActiveSerial ?? snap.Devices.FirstOrDefault(d => d.State == "device")?.Serial;
+            var serial = snap.StatusCode == "ready"
+                ? (snap.ActiveSerial ?? snap.Devices.FirstOrDefault(d => d.State == "device")?.Serial)
+                : snap.Devices.FirstOrDefault(d => d.State == "device")?.Serial;
             if (string.IsNullOrWhiteSpace(serial))
             {
-                var err = "未检测到已授权的 USB 手机，请插入数据线或切换为「App 内录模式」";
+                var err = snap.StatusCode == "unauthorized"
+                    ? "检测到 USB 手机但尚未授权，请在手机屏幕上点击「允许 USB 调试」后重试"
+                    : "未检测到已授权的 USB 手机，请插入数据线或切换为「App 内录模式」";
                 SetStateLocked(false, err);
                 return (false, err);
             }
 
-            // Keep scrcpy SDL output buffer >= 12ms even in ultra profile to prevent crackling/static on Bluetooth headphones (e.g. QC45)
-            var (audioBufMs, outBufMs) = (_settings.Current.LatencyProfile ?? "balanced").ToLowerInvariant() switch
-            {
-                "ultra" => (40, 12),
-                "stable" => (80, 20),
-                _ => (50, 15)
-            };
+            return LaunchScrcpyLocked(
+                scrcpyExe,
+                serial,
+                generation,
+                useForwardTunnel: false,
+                retryAttempt: 0);
+        }
+    }
 
-            var args = $"-s \"{serial}\" --no-video --no-control --no-window --audio-source=output --audio-codec=raw --audio-buffer={audioBufMs} --audio-output-buffer={outBufMs} --require-audio";
+    private (bool Ok, string Message) LaunchScrcpyLocked(
+        string scrcpyExe,
+        string serial,
+        int generation,
+        bool useForwardTunnel,
+        int retryAttempt)
+    {
+        // Always resolve the unified healthy adb.exe so scrcpy shares the exact ADB server without version clash
+        // and avoids the Windows Platform-Tools 37.0.1 stdout-pipe bug (`ERROR: Could not list ADB devices`).
+        var resolvedAdbPath = AdbService.ResolveAdbPath(_settings.Current.CustomAdbPath);
 
-            var psi = new ProcessStartInfo
-            {
-                FileName = scrcpyExe,
-                Arguments = args,
-                WorkingDirectory = Path.GetDirectoryName(scrcpyExe) ?? AppContext.BaseDirectory,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
+        // Keep scrcpy SDL output buffer >= 12ms even in ultra profile to prevent crackling/static on Bluetooth headphones (e.g. QC45)
+        var (audioBufMs, outBufMs) = (_settings.Current.LatencyProfile ?? "balanced").ToLowerInvariant() switch
+        {
+            "ultra" => (40, 12),
+            "stable" => (80, 20),
+            _ => (50, 15)
+        };
 
-            // Share the exact ADB binary used by AdbService so ADB server versions never clash
-            if (!string.IsNullOrWhiteSpace(snap.ResolvedAdbPath) && File.Exists(snap.ResolvedAdbPath))
+        var forwardFlag = useForwardTunnel ? " --force-adb-forward" : "";
+        var args = $"-s \"{serial}\"{forwardFlag} --no-video --no-control --no-window --audio-source=output --audio-codec=raw --audio-buffer={audioBufMs} --audio-output-buffer={outBufMs} --require-audio";
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = scrcpyExe,
+            Arguments = args,
+            WorkingDirectory = Path.GetDirectoryName(scrcpyExe) ?? AppContext.BaseDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        if (!string.IsNullOrWhiteSpace(resolvedAdbPath) && File.Exists(resolvedAdbPath))
+        {
+            psi.Environment["ADB"] = resolvedAdbPath;
+        }
+
+        try
+        {
+            var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            var startedAtUtc = DateTime.UtcNow;
+            var errorLines = new List<string>();
+            var outputSync = new object();
+
+            void CaptureDiagnosticLine(string? line, bool isStderr)
             {
-                psi.Environment["ADB"] = snap.ResolvedAdbPath;
+                if (string.IsNullOrWhiteSpace(line)) return;
+                var trimmed = line.Trim();
+                if (trimmed.Contains("ERROR", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Contains("WARN", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Contains("adb:", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Contains("unauthorized", StringComparison.OrdinalIgnoreCase) ||
+                    (isStderr && !trimmed.Contains("1 file pushed", StringComparison.OrdinalIgnoreCase)))
+                {
+                    lock (outputSync)
+                    {
+                        if (errorLines.Count < 12)
+                        {
+                            errorLines.Add(trimmed);
+                        }
+                    }
+                }
             }
 
-            try
+            proc.OutputDataReceived += (_, e) => CaptureDiagnosticLine(e.Data, isStderr: false);
+            proc.ErrorDataReceived += (_, e) => CaptureDiagnosticLine(e.Data, isStderr: true);
+
+            proc.Exited += (_, _) =>
             {
-                var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-                var lastErrLine = "";
+                _ = Task.Run(() =>
+                {
+                    // Parameterless WaitForExit() flushes all remaining async OutputDataReceived/ErrorDataReceived lines
+                    try { proc.WaitForExit(); } catch { }
 
-                proc.OutputDataReceived += (_, e) =>
-                {
-                    if (!string.IsNullOrWhiteSpace(e.Data))
-                    {
-                        if (e.Data.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
-                        {
-                            lastErrLine = e.Data.Trim();
-                        }
-                    }
-                };
-                proc.ErrorDataReceived += (_, e) =>
-                {
-                    if (!string.IsNullOrWhiteSpace(e.Data))
-                    {
-                        if (e.Data.Contains("ERROR", StringComparison.OrdinalIgnoreCase) ||
-                            e.Data.Contains("WARN", StringComparison.OrdinalIgnoreCase))
-                        {
-                            lastErrLine = e.Data.Trim();
-                        }
-                    }
-                };
+                    var elapsed = DateTime.UtcNow - startedAtUtc;
+                    int exitCode;
+                    try { exitCode = proc.ExitCode; } catch { exitCode = -1; }
+                    try { proc.Dispose(); } catch { }
 
-                proc.Exited += (_, _) =>
-                {
+                    List<string> captured;
+                    lock (outputSync)
+                    {
+                        captured = new List<string>(errorLines);
+                    }
+
+                    var shouldAutoRetry = false;
                     string? serialToNotify = null;
                     string? adbToNotify = null;
+
                     lock (_lock)
                     {
-                        if (_process != proc) return;
+                        if (_process != proc || _launchGeneration != generation) return;
                         _process = null;
                         _pid = null;
-                        serialToNotify = _activeSerial;
-                        adbToNotify = _activeAdbPath;
-                        _activeSerial = null;
                         _volumeSynced = false;
-                        _pcMixer.Restore();
-                        var msg = string.IsNullOrWhiteSpace(lastErrLine)
-                            ? "USB 独占音频播放已停止（手机外放已恢复）"
-                            : $"USB 独占音频中断：{lastErrLine}";
-                        SetStateLocked(false, msg);
-                        LogMessage?.Invoke(msg);
+
+                        var combinedErrors = string.Join(" | ", captured);
+                        var isTransientConnFailure = elapsed <= TimeSpan.FromSeconds(4.5)
+                            && (combinedErrors.Contains("Server connection failed", StringComparison.OrdinalIgnoreCase)
+                                || combinedErrors.Contains("Could not list ADB devices", StringComparison.OrdinalIgnoreCase)
+                                || combinedErrors.Contains("adb reverse", StringComparison.OrdinalIgnoreCase)
+                                || combinedErrors.Contains("Connection refused", StringComparison.OrdinalIgnoreCase)
+                                || combinedErrors.Contains("daemon started successfully", StringComparison.OrdinalIgnoreCase)
+                                || (exitCode != 0 && captured.Count == 0));
+
+                        if (retryAttempt == 0 && isTransientConnFailure)
+                        {
+                            shouldAutoRetry = true;
+                            SetStateLocked(false, "USB 独占音频连接受阻，正在自动切换 forward 隧道重试…");
+                            LogMessage?.Invoke($"USB 独占音频首次握手失败（{(string.IsNullOrWhiteSpace(combinedErrors) ? $"退出码 {exitCode}" : combinedErrors)}），400ms 后自动改用 --force-adb-forward 重试…");
+                        }
+                        else
+                        {
+                            serialToNotify = _activeSerial;
+                            adbToNotify = _activeAdbPath;
+                            _activeSerial = null;
+                            _pcMixer.Restore();
+                            var msg = FormatFriendlyExitMessage(captured, exitCode, useForwardTunnel);
+                            SetStateLocked(false, msg);
+                            LogMessage?.Invoke(msg);
+                        }
                     }
+
+                    if (shouldAutoRetry)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(400).ConfigureAwait(false);
+                            lock (_lock)
+                            {
+                                if (_launchGeneration != generation) return;
+                                CleanupOrphanScrcpyProcesses();
+                                LaunchScrcpyLocked(
+                                    scrcpyExe,
+                                    serial,
+                                    generation,
+                                    useForwardTunnel: true,
+                                    retryAttempt: retryAttempt + 1);
+                            }
+                        });
+                        return;
+                    }
+
                     NotifyPhoneUsbAudioStateAsync(adbToNotify, serialToNotify, active: false, detail: "");
-                };
-
-                proc.Start();
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-
-                _process = proc;
-                _pid = proc.Id;
-                _activeSerial = serial;
-                _activeAdbPath = snap.ResolvedAdbPath;
-                _volumeSynced = false;
-
-                var okMsg = $"USB 独占播放中 · 手机外放已静音 · Raw PCM ({audioBufMs}ms 缓冲)";
-                SetStateLocked(true, okMsg);
-                LogMessage?.Invoke($"已启动 USB 独占手机声音播放（设备 {serial}，手机扬声器已自动静音）");
-
-                NotifyPhoneUsbAudioStateAsync(_activeAdbPath, serial, active: true, detail: $"USB 独占 · {audioBufMs}ms Raw PCM");
-
-                // Apply PC mix mode shortly after SDL audio session registers
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(600);
-                    ApplyPcMixMode();
-                    SyncSessionVolume();
                 });
+            };
 
-                return (true, okMsg);
-            }
-            catch (Exception ex)
+            proc.Start();
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+
+            _process = proc;
+            _pid = proc.Id;
+            _activeSerial = serial;
+            _activeAdbPath = resolvedAdbPath;
+            _volumeSynced = false;
+
+            var tunnelTag = useForwardTunnel ? " · Forward 兼容隧道" : "";
+            var okMsg = $"USB 独占播放中 · 手机外放已静音 · Raw PCM ({audioBufMs}ms 缓冲{tunnelTag})";
+            SetStateLocked(true, okMsg);
+            LogMessage?.Invoke($"已启动 USB 独占手机声音播放（设备 {serial}{tunnelTag}，手机扬声器已自动静音）");
+
+            // Apply PC mix mode & notify phone shortly after scrcpy completes ADB handshake and SDL session registers
+            _ = Task.Run(async () =>
             {
-                var err = $"启动 USB 独占音频失败：{ex.Message}";
-                SetStateLocked(false, err);
-                return (false, err);
-            }
+                await Task.Delay(600).ConfigureAwait(false);
+                bool stillAlive;
+                string? adbPathForNotify;
+                lock (_lock)
+                {
+                    stillAlive = _process == proc && _launchGeneration == generation && _running;
+                    adbPathForNotify = _activeAdbPath;
+                }
+                if (!stillAlive) return;
+                NotifyPhoneUsbAudioStateAsync(adbPathForNotify, serial, active: true, detail: $"USB 独占 · {audioBufMs}ms Raw PCM");
+                ApplyPcMixMode();
+                SyncSessionVolume();
+            });
+
+            return (true, okMsg);
         }
+        catch (Exception ex)
+        {
+            var err = $"启动 USB 独占音频失败：{ex.Message}";
+            SetStateLocked(false, err);
+            return (false, err);
+        }
+    }
+
+    private static string FormatFriendlyExitMessage(List<string> errorLines, int exitCode, bool triedForward)
+    {
+        var combined = string.Join(" | ", errorLines);
+        if (string.IsNullOrWhiteSpace(combined))
+        {
+            return exitCode == 0
+                ? "USB 独占音频播放已停止（手机外放已恢复）"
+                : $"USB 独占音频意外退出（退出码 {exitCode}），请检查 USB 数据线连接后重试";
+        }
+
+        if (combined.Contains("Could not list ADB devices", StringComparison.OrdinalIgnoreCase))
+        {
+            return "USB 独占音频中断：ADB 设备列表读取失败（adb 37.0.1 管道缺陷或 ADB 异常），请确认已安装 Android Platform-Tools 或点「刷新 USB」重试";
+        }
+
+        if (combined.Contains("unauthorized", StringComparison.OrdinalIgnoreCase))
+        {
+            return "USB 独占音频中断：手机尚未授权 USB 调试，请在手机屏幕点击「允许 USB 调试」后重试";
+        }
+
+        if (combined.Contains("more than one device", StringComparison.OrdinalIgnoreCase))
+        {
+            return "USB 独占音频中断：检测到多台 ADB 设备，请在左侧 USB 下拉框重新指定手机后重试";
+        }
+
+        if (combined.Contains("device offline", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("not found", StringComparison.OrdinalIgnoreCase))
+        {
+            return "USB 独占音频中断：USB 手机连接已断开或处于离线状态，请重新插拔数据线后重试";
+        }
+
+        if (combined.Contains("Server connection failed", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("adb reverse", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("Connection refused", StringComparison.OrdinalIgnoreCase))
+        {
+            var retryNote = triedForward ? "（已自动尝试 forward 兼容隧道仍失败）" : "";
+            return $"USB 独占音频中断：手机音频服务连接失败{retryNote}，请点「刷新 USB」或重插数据线；也可切换为「App 内录模式」（{combined}）";
+        }
+
+        if (combined.Contains("audio", StringComparison.OrdinalIgnoreCase) &&
+            (combined.Contains("disabled", StringComparison.OrdinalIgnoreCase) ||
+             combined.Contains("not supported", StringComparison.OrdinalIgnoreCase) ||
+             combined.Contains("Android", StringComparison.OrdinalIgnoreCase)))
+        {
+            return $"USB 独占音频中断：当前手机系统不支持独占音频采集（需 Android 11+），请改选「App 内录模式」（{combined}）";
+        }
+
+        return $"USB 独占音频中断：{combined}";
     }
 
     public void Stop()
@@ -276,6 +448,7 @@ public sealed class ScrcpyAudioService : IDisposable
 
         lock (_lock)
         {
+            _launchGeneration++;
             procToKill = _process;
             serial = _activeSerial;
             adbPath = _activeAdbPath;

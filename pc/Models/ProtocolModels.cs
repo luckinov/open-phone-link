@@ -68,10 +68,37 @@ public sealed record DiscoveredPhone(
 
 public sealed record BluetoothDeviceItem(
     string DeviceId,
-    string Name
+    string Name,
+    bool IsLikelyAccessory = false,
+    string CategoryTag = "手机",
+    string IconGlyph = "📱"
 )
 {
-    public string DisplayLabel => Name;
+    public string DisplayLabel => IsLikelyAccessory
+        ? $"{IconGlyph} {Name}（{CategoryTag}）"
+        : $"{IconGlyph} {Name}";
+}
+
+public sealed record BluetoothLinkPreview(
+    string DeviceId,
+    string DeviceName,
+    bool IsPaired,
+    bool IsConnected,
+    string StatusLabel
+);
+
+public sealed record DiscoveredBluetoothDevice(
+    string DeviceId,
+    string Name,
+    bool IsLikelyAccessory,
+    string CategoryTag,
+    string IconGlyph,
+    bool CanPair
+)
+{
+    public string DisplayLabel => IsLikelyAccessory
+        ? $"{IconGlyph} {Name}（{CategoryTag}）"
+        : $"{IconGlyph} {Name}";
 }
 
 public sealed record AudioDeviceInfo(
@@ -146,12 +173,15 @@ public sealed record BridgeStats(
     bool PlaybackNeedPermission,
     string PlaybackStatus,
     long PlaybackFramesReceived,
-    double SpeakerBufferMs
+    double SpeakerBufferMs,
+    bool HasRttSample = false
 );
 
 public sealed class AppSettings
 {
-    public string TransportMode { get; set; } = "usb"; // "usb", "wifi", "bluetooth"
+    public string TransportMode { get; set; } = "usb"; // Legacy fallback: "usb", "wifi", "bluetooth"
+    public string MicTransportMode { get; set; } = "usb"; // v2.0 independent mic transport: "usb", "wifi", "bluetooth"
+    public string PlaybackTransportMode { get; set; } = "usb_scrcpy"; // v2.0 independent playback transport: "usb_scrcpy", "usb_app", "wifi", "bluetooth"
     public string WifiHost { get; set; } = "";
     public int WifiPort { get; set; } = BridgeConstants.DefaultTcpPort;
     public string BluetoothDeviceId { get; set; } = "";
@@ -159,16 +189,16 @@ public sealed class AppSettings
     public string SpeakerDeviceId { get; set; } = "";
     public float SpeakerVolume { get; set; } = 1.0f;
     public string SpeakerMixMode { get; set; } = "duck"; // "mix", "duck", "solo"
-    public string PlaybackEngine { get; set; } = "scrcpy"; // "scrcpy" (USB exclusive, mutes phone), "app" (AudioPlaybackCapture)
-    public string LatencyProfile { get; set; } = "ultra"; // "ultra", "balanced", "stable"
+    public string PlaybackEngine { get; set; } = "scrcpy"; // Legacy fallback: "scrcpy", "app"
+    public string LatencyProfile { get; set; } = "balanced"; // "ultra", "balanced", "stable"
     public int SampleRate { get; set; } = 48000;
     public string AudioSource { get; set; } = "mic"; // "mic" or "unprocessed" avoids double-NS conflict with Tencent Meeting
     public bool PhoneBypassEffects { get; set; } = true; // Disable Android NS/AEC/AGC so PC meeting app handles noise cancellation cleanly
     public float Gain { get; set; } = 1.4f;
     public float NoiseGateDb { get; set; } = -60f; // <= -60 means OFF
-    public int TargetLatencyMs { get; set; } = 30;
+    public int TargetLatencyMs { get; set; } = 45;
     public bool AutoReconnect { get; set; } = true;
     public string CustomAdbPath { get; set; } = "";
     public string ThemeMode { get; set; } = "dark"; // "system", "dark", "light"
-    public int SettingsSchemaVersion { get; set; } = 2;
+    public int SettingsSchemaVersion { get; set; } = 3;
 }

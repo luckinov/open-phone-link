@@ -99,6 +99,44 @@ public sealed class TrayManager : IDisposable
         }
     }
 
+    public void UpdateDualState(
+        bool micActive,
+        bool micMuted,
+        bool playbackActive,
+        bool isConnecting,
+        string summaryLabel)
+    {
+        if (micActive && micMuted)
+        {
+            _notifyIcon.Icon = _mutedIcon;
+            _muteItem.Text = "取消静音手机麦";
+        }
+        else if (micActive || playbackActive)
+        {
+            _notifyIcon.Icon = _streamingIcon;
+            _muteItem.Text = micMuted ? "取消静音手机麦" : "静音手机麦";
+        }
+        else
+        {
+            _notifyIcon.Icon = _idleIcon;
+            _muteItem.Text = micMuted ? "取消静音手机麦" : "静音手机麦";
+        }
+
+        _quickMicItem.Text = micActive
+            ? $"关闭手机麦 ({_micKeyLabel})"
+            : $"开启手机麦 ({_micKeyLabel})";
+        _playbackItem.Text = playbackActive
+            ? $"关闭手机声 ({_playbackKeyLabel})"
+            : $"开启手机声 ({_playbackKeyLabel})";
+
+        var label = string.IsNullOrWhiteSpace(summaryLabel)
+            ? (isConnecting ? "手机互联 · 正在连接…" : "手机互联 · 待命")
+            : $"手机互联 · {summaryLabel}";
+
+        _statusItem.Text = label;
+        _notifyIcon.Text = label.Length > 63 ? label[..63] : label;
+    }
+
     public void UpdateState(ConnectionState state, bool muted, string? deviceName)
     {
         if (muted)

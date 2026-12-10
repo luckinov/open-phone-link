@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.RegularExpressions;
 using PhoneBridgePc.Models;
 
@@ -49,7 +52,7 @@ public sealed class AdbService : IDisposable
         {
             _forwardedSerial = null;
         }
-        await PollOnceAsync().ConfigureAwait(false);
+        await PollOnceAsync(waitIfBusy: true).ConfigureAwait(false);
         return _snapshot;
     }
 
@@ -57,7 +60,7 @@ public sealed class AdbService : IDisposable
     {
         _preferredSerial = serial;
         _forwardedSerial = null;
-        await PollOnceAsync().ConfigureAwait(false);
+        await PollOnceAsync(waitIfBusy: true).ConfigureAwait(false);
         return _snapshot;
     }
 
@@ -69,7 +72,7 @@ public sealed class AdbService : IDisposable
             return (false, "未找到 adb.exe，请安装 Android Platform-Tools");
         }
 
-        await PollOnceAsync().ConfigureAwait(false);
+        await PollOnceAsync(waitIfBusy: true).ConfigureAwait(false);
         var serial = _snapshot.ActiveSerial;
         if (string.IsNullOrEmpty(serial) || _snapshot.StatusCode != "ready")
         {
@@ -99,8 +102,12 @@ public sealed class AdbService : IDisposable
             return (false, "未找到 adb.exe，请先安装 Android SDK Platform-Tools");
         }
 
+        if (_snapshot.StatusCode != "ready" || string.IsNullOrEmpty(_snapshot.ActiveSerial))
+        {
+            await PollOnceAsync(waitIfBusy: true).ConfigureAwait(false);
+        }
         var serial = _snapshot.ActiveSerial;
-        if (string.IsNullOrEmpty(serial))
+        if (string.IsNullOrEmpty(serial) || _snapshot.StatusCode != "ready")
         {
             return (false, "当前没有检测到可用的 USB 手机设备");
         }
@@ -120,9 +127,54 @@ public sealed class AdbService : IDisposable
         if (detail.Contains("does not exist", StringComparison.OrdinalIgnoreCase) ||
             detail.Contains("unable to resolve", StringComparison.OrdinalIgnoreCase))
         {
-            return (false, "手机尚未安装「手机互联（OpenPhoneLink）」App，请先用 Android Studio 打开 projects/android/phone-bridge 并点 Run");
+            return (false, "手机尚未安装「手机互联（OpenPhoneLink）」App，请点击右上角「安装手机端」扫码或 USB 一键安装");
         }
         return (false, $"拉起失败：{detail.Trim()}");
+    }
+
+    public async Task<(bool Ok, string Message)> InstallApkAsync(string apkPath)
+    {
+        if (string.IsNullOrWhiteSpace(apkPath) || !File.Exists(apkPath))
+        {
+            return (false, "未找到本地 APK 安装包文件");
+        }
+
+        var adb = ResolveAdbPath(_settings.Current.CustomAdbPath);
+        if (string.IsNullOrEmpty(adb))
+        {
+            return (false, "未找到 adb.exe（请确认 tools\\scrcpy\\adb.exe 存在或已安装 Platform-Tools）");
+        }
+
+        await PollOnceAsync(waitIfBusy: true).ConfigureAwait(false);
+        var serial = _snapshot.ActiveSerial;
+        if (string.IsNullOrEmpty(serial) || _snapshot.StatusCode != "ready")
+        {
+            return (false, "未检测到已授权的 USB 手机：请插上数据线并开启手机「USB 调试」后重试");
+        }
+
+        var (code, stdout, stderr) = await RunProcessAsync(
+            adb,
+            $"-s \"{serial}\" install -r \"{apkPath}\"",
+            90000).ConfigureAwait(false);
+
+        var combined = $"{stdout}\n{stderr}".Trim();
+        if (code == 0 && combined.Contains("Success", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, "✓ 已通过 USB 成功安装「手机互联」到手机！");
+        }
+
+        if (combined.Contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, "安装失败：手机上已有签名不一致的旧版「手机互联」，请先在手机卸载旧版后再点 USB 一键安装。");
+        }
+        if (combined.Contains("INSTALL_FAILED_USER_RESTRICTED", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("INSTALL_CANCELED_BY_USER", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, "安装被手机拦截或取消：请在手机屏幕上点「继续安装」并在开发者选项中允许「USB 安装」。");
+        }
+
+        var shortDetail = string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim();
+        return (false, $"USB 安装失败：{(string.IsNullOrWhiteSpace(shortDetail) ? $"退出码 {code}" : shortDetail)}");
     }
 
     public sealed record PhoneBluetoothInfo(
@@ -144,7 +196,7 @@ public sealed class AdbService : IDisposable
             return (false, null, "未找到 adb.exe");
         }
 
-        await PollOnceAsync().ConfigureAwait(false);
+        await PollOnceAsync(waitIfBusy: true).ConfigureAwait(false);
         var serial = _snapshot.ActiveSerial;
         if (string.IsNullOrEmpty(serial) || _snapshot.StatusCode != "ready")
         {
@@ -289,9 +341,13 @@ public sealed class AdbService : IDisposable
         }
     }
 
-    private async Task PollOnceAsync()
+    private async Task PollOnceAsync(bool waitIfBusy = false)
     {
-        if (!await _pollLock.WaitAsync(0).ConfigureAwait(false)) return;
+        var acquired = waitIfBusy
+            ? await _pollLock.WaitAsync(3500).ConfigureAwait(false)
+            : await _pollLock.WaitAsync(0).ConfigureAwait(false);
+        if (!acquired) return;
+
         try
         {
             var adb = ResolveAdbPath(_settings.Current.CustomAdbPath);
@@ -307,20 +363,26 @@ public sealed class AdbService : IDisposable
                 return;
             }
 
-            var (code, stdout, stderr) = await RunProcessAsync(adb, "devices -l", 5000).ConfigureAwait(false);
-            if (code != 0)
+            var (ok, devicesOutput, errorDetail) = await QueryDevicesReliableAsync(adb).ConfigureAwait(false);
+            if (!ok)
             {
+                // Transient glitch (e.g. adb server starting or pipe hiccup): never clobber an active ready snapshot
+                if (_snapshot.StatusCode == "ready" && !string.IsNullOrEmpty(_snapshot.ActiveSerial))
+                {
+                    return;
+                }
+
                 UpdateSnapshot(new AdbStateSnapshot(
                     AdbAvailable: false,
                     ResolvedAdbPath: adb,
                     StatusCode: "no_adb",
-                    StatusMessage: $"执行 adb 失败：{stderr.Trim()}",
+                    StatusMessage: $"执行 adb 失败：{errorDetail}",
                     Devices: Array.Empty<AdbDeviceInfo>(),
                     ActiveSerial: null));
                 return;
             }
 
-            var devices = ParseDevices(stdout);
+            var devices = ParseDevices(devicesOutput);
             if (devices.Count == 0)
             {
                 _forwardedSerial = null;
@@ -382,6 +444,121 @@ public sealed class AdbService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Queries attached USB devices directly from the running ADB server via TCP (127.0.0.1:5037, `host:devices-l`).
+    /// This avoids an upstream Windows Platform-Tools 37.0.1 bug where `adb.exe devices -l` intermittently exits 0 with
+    /// empty stdout when stdout is redirected to a pipe, and eliminates spawning an `adb.exe` process every 2.5 seconds.
+    /// If the ADB server isn't running yet, starts it once via `adb start-server` and re-queries over TCP.
+    /// </summary>
+    private static async Task<(bool Ok, string DevicesOutput, string Error)> QueryDevicesReliableAsync(string adbPath)
+    {
+        var port = ResolveAdbServerPort();
+
+        // 1. Fast path: talk directly to the running ADB server (< 1 ms, zero process spawn)
+        var (tcpOk, tcpPayload, _) = await QueryDevicesViaAdbServerAsync(port, 1500).ConfigureAwait(false);
+        if (tcpOk)
+        {
+            return (true, tcpPayload, "");
+        }
+
+        // 2. Server not running yet: start it with the unified adb.exe and re-query over TCP
+        var (startCode, startOut, startErr) = await RunProcessAsync(adbPath, "start-server", 8000).ConfigureAwait(false);
+        if (startCode == 0)
+        {
+            var (tcpOk2, tcpPayload2, _) = await QueryDevicesViaAdbServerAsync(port, 2000).ConfigureAwait(false);
+            if (tcpOk2)
+            {
+                return (true, tcpPayload2, "");
+            }
+        }
+
+        // 3. Fallback to CLI `adb devices -l` (validating that stdout actually contains "List of devices")
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var (code, stdout, stderr) = await RunProcessAsync(adbPath, "devices -l", 5000).ConfigureAwait(false);
+            if (code == 0 && stdout.Contains("List of devices", StringComparison.OrdinalIgnoreCase))
+            {
+                return (true, stdout, "");
+            }
+            if (code != 0)
+            {
+                var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+                return (false, "", detail.Trim());
+            }
+            await Task.Delay(120).ConfigureAwait(false);
+        }
+
+        var fallbackDetail = string.IsNullOrWhiteSpace(startErr) ? startOut : startErr;
+        return (false, "", string.IsNullOrWhiteSpace(fallbackDetail) ? "ADB 设备列表响应异常" : fallbackDetail.Trim());
+    }
+
+    private static int ResolveAdbServerPort()
+    {
+        var env = Environment.GetEnvironmentVariable("ANDROID_ADB_SERVER_PORT");
+        return int.TryParse(env, out var port) && port is > 0 and <= 65535 ? port : 5037;
+    }
+
+    private static async Task<(bool Ok, string Payload, string Error)> QueryDevicesViaAdbServerAsync(int port, int timeoutMs)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            using var tcp = new TcpClient { NoDelay = true };
+            await tcp.ConnectAsync("127.0.0.1", port, cts.Token).ConfigureAwait(false);
+
+            var stream = tcp.GetStream();
+            const string cmd = "host:devices-l";
+            var reqBytes = Encoding.ASCII.GetBytes($"{cmd.Length:x4}{cmd}");
+            await stream.WriteAsync(reqBytes, cts.Token).ConfigureAwait(false);
+
+            var statusBuf = new byte[4];
+            if (!await ReadExactAsync(stream, statusBuf, cts.Token).ConfigureAwait(false))
+            {
+                return (false, "", "ADB server closed connection");
+            }
+
+            var status = Encoding.ASCII.GetString(statusBuf);
+            var lenBuf = new byte[4];
+            if (!await ReadExactAsync(stream, lenBuf, cts.Token).ConfigureAwait(false))
+            {
+                return (false, "", "ADB server truncated length");
+            }
+
+            var lenHex = Encoding.ASCII.GetString(lenBuf);
+            if (!int.TryParse(lenHex, System.Globalization.NumberStyles.HexNumber, null, out var len) || len < 0 || len > 1024 * 1024)
+            {
+                return (false, "", $"Invalid ADB response length: {lenHex}");
+            }
+
+            var body = len > 0 ? new byte[len] : Array.Empty<byte>();
+            if (len > 0 && !await ReadExactAsync(stream, body, cts.Token).ConfigureAwait(false))
+            {
+                return (false, "", "ADB server truncated body");
+            }
+
+            var text = Encoding.UTF8.GetString(body);
+            return status == "OKAY"
+                ? (true, text, "")
+                : (false, "", string.IsNullOrWhiteSpace(text) ? $"ADB status {status}" : text);
+        }
+        catch (Exception ex)
+        {
+            return (false, "", ex.Message);
+        }
+    }
+
+    private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
+    {
+        var offset = 0;
+        while (offset < buffer.Length)
+        {
+            var n = await stream.ReadAsync(buffer.AsMemory(offset, buffer.Length - offset), ct).ConfigureAwait(false);
+            if (n <= 0) return false;
+            offset += n;
+        }
+        return true;
+    }
+
     private void UpdateSnapshot(AdbStateSnapshot next)
     {
         var changed = _snapshot.StatusCode != next.StatusCode
@@ -396,6 +573,14 @@ public sealed class AdbService : IDisposable
         }
     }
 
+    private sealed record AdbBinaryProbe(
+        bool IsHealthy,
+        int? ProtocolVersion,
+        bool HasPipeBug,
+        string VersionSummary);
+
+    private static readonly ConcurrentDictionary<string, AdbBinaryProbe> _adbProbeCache = new(StringComparer.OrdinalIgnoreCase);
+
     public static string ResolveAdbPath(string? customPath)
     {
         if (!string.IsNullOrWhiteSpace(customPath) && File.Exists(customPath))
@@ -403,11 +588,16 @@ public sealed class AdbService : IDisposable
             return customPath;
         }
 
-        var candidates = new List<string>();
+        // Tier 1: Currently running adb.exe process(es) — reuse the active ADB server's binary whenever healthy
+        // so different ADB protocol versions never kill each other's adb server.
+        var runningCandidates = GetRunningAdbPaths();
+
+        // Tier 2: System Android SDK / PATH adb.exe (healthy Platform-Tools without scrcpy's bundled 37.0.1 pipe bug)
+        var systemCandidates = new List<string>();
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!string.IsNullOrEmpty(localAppData))
         {
-            candidates.Add(Path.Combine(localAppData, "Android", "Sdk", "platform-tools", "adb.exe"));
+            TryAddExistingPath(systemCandidates, Path.Combine(localAppData, "Android", "Sdk", "platform-tools", "adb.exe"));
         }
 
         foreach (var env in new[] { "ANDROID_HOME", "ANDROID_SDK_ROOT" })
@@ -415,29 +605,234 @@ public sealed class AdbService : IDisposable
             var sdk = Environment.GetEnvironmentVariable(env);
             if (!string.IsNullOrWhiteSpace(sdk))
             {
-                candidates.Add(Path.Combine(sdk, "platform-tools", "adb.exe"));
+                TryAddExistingPath(systemCandidates, Path.Combine(sdk, "platform-tools", "adb.exe"));
             }
         }
 
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var dir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            candidates.Add(Path.Combine(dir.Trim(), "adb.exe"));
+            TryAddExistingPath(systemCandidates, Path.Combine(dir.Trim(), "adb.exe"));
         }
 
-        foreach (var c in candidates)
+        // Tier 3: Bundled tools\scrcpy\adb.exe (last fallback only — scrcpy 5.0.1 ships adb 37.0.1 which has a Windows stdout-pipe bug)
+        var bundledCandidates = new List<string>();
+        var baseDir = AppContext.BaseDirectory;
+        TryAddExistingPath(bundledCandidates, Path.Combine(baseDir, "tools", "scrcpy", "adb.exe"));
+        try
         {
-            try
+            TryAddExistingPath(bundledCandidates, Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "tools", "scrcpy", "adb.exe")));
+        }
+        catch { }
+
+        if (runningCandidates.Count > 0)
+        {
+            int? runningProtocol = null;
+            foreach (var running in runningCandidates)
             {
-                if (File.Exists(c)) return c;
+                var probe = ProbeAdbBinary(running);
+                if (probe.IsHealthy)
+                {
+                    return running;
+                }
+                runningProtocol ??= probe.ProtocolVersion;
             }
-            catch
+
+            // Running adb.exe has the 37.0.1 stdout-pipe bug (which breaks `scrcpy`'s internal `adb devices` call).
+            // Prefer a healthy system/bundled adb.exe with the EXACT SAME ADB protocol version (e.g. 1.0.41 / 0x0029),
+            // which talks cleanly to the running adb server without ever killing it!
+            runningProtocol ??= QueryRunningAdbProtocolVersionSync(ResolveAdbServerPort());
+            foreach (var candidate in systemCandidates.Concat(bundledCandidates))
             {
-                // Ignore invalid path entries
+                var probe = ProbeAdbBinary(candidate);
+                if (probe.IsHealthy && (!runningProtocol.HasValue || probe.ProtocolVersion == runningProtocol.Value))
+                {
+                    return candidate;
+                }
+            }
+
+            // No healthy protocol-compatible alternative found: stick with running adb.exe to avoid server thrashing
+            return runningCandidates[0];
+        }
+
+        // No adb server running yet: prefer first healthy binary in System SDK / PATH, then bundled fallback
+        foreach (var candidate in systemCandidates.Concat(bundledCandidates))
+        {
+            if (ProbeAdbBinary(candidate).IsHealthy)
+            {
+                return candidate;
             }
         }
 
-        return "";
+        return systemCandidates.Concat(bundledCandidates).FirstOrDefault() ?? "";
+    }
+
+    private static List<string> GetRunningAdbPaths()
+    {
+        var results = new List<string>();
+        try
+        {
+            foreach (var p in Process.GetProcessesByName("adb"))
+            {
+                try
+                {
+                    var exePath = p.MainModule?.FileName;
+                    if (!string.IsNullOrWhiteSpace(exePath))
+                    {
+                        TryAddExistingPath(results, exePath);
+                    }
+                }
+                catch
+                {
+                    // Process may be elevated or already exited
+                }
+                finally
+                {
+                    p.Dispose();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore process enumeration failures
+        }
+        return results;
+    }
+
+    private static void TryAddExistingPath(List<string> list, string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return;
+        try
+        {
+            var full = Path.GetFullPath(rawPath);
+            if (File.Exists(full) && !list.Contains(full, StringComparer.OrdinalIgnoreCase))
+            {
+                list.Add(full);
+            }
+        }
+        catch
+        {
+            // Ignore invalid path entries
+        }
+    }
+
+    private static AdbBinaryProbe ProbeAdbBinary(string adbPath)
+    {
+        try
+        {
+            var fi = new FileInfo(adbPath);
+            var cacheKey = $"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}";
+            return _adbProbeCache.GetOrAdd(cacheKey, _ => ProbeAdbBinaryUncached(fi.FullName));
+        }
+        catch
+        {
+            return new AdbBinaryProbe(IsHealthy: false, ProtocolVersion: null, HasPipeBug: false, VersionSummary: "");
+        }
+    }
+
+    private static AdbBinaryProbe ProbeAdbBinaryUncached(string adbPath)
+    {
+        try
+        {
+            using var proc = new Process();
+            proc.StartInfo = new ProcessStartInfo
+            {
+                FileName = adbPath,
+                Arguments = "version",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return new AdbBinaryProbe(IsHealthy: false, ProtocolVersion: null, HasPipeBug: false, VersionSummary: "timeout");
+            }
+
+            var stdout = stdoutTask.GetAwaiter().GetResult();
+            _ = stderrTask.GetAwaiter().GetResult();
+
+            int? protocolVersion = null;
+            var protoMatch = Regex.Match(stdout, @"version\s+1\.0\.(\d+)", RegexOptions.IgnoreCase);
+            if (protoMatch.Success && int.TryParse(protoMatch.Groups[1].Value, out var pv))
+            {
+                protocolVersion = pv;
+            }
+
+            // Platform-Tools 37.0.1 on Windows has an upstream redirected-stdout pipe bug where `adb devices`
+            // intermittently exits 0 with 0 bytes of stdout, causing scrcpy `ERROR: Could not list ADB devices`.
+            var hasPipeBug = (proc.ExitCode == 0 && string.IsNullOrWhiteSpace(stdout))
+                || stdout.Contains("Version 37.0.1", StringComparison.OrdinalIgnoreCase);
+
+            var isHealthy = proc.ExitCode == 0
+                && !hasPipeBug
+                && stdout.Contains("Android Debug Bridge", StringComparison.OrdinalIgnoreCase);
+
+            var verLine = stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault(l => l.StartsWith("Version ", StringComparison.OrdinalIgnoreCase))
+                ?? "";
+
+            return new AdbBinaryProbe(isHealthy, protocolVersion, hasPipeBug, verLine.Trim());
+        }
+        catch
+        {
+            return new AdbBinaryProbe(IsHealthy: false, ProtocolVersion: null, HasPipeBug: false, VersionSummary: "");
+        }
+    }
+
+    private static int? QueryRunningAdbProtocolVersionSync(int port)
+    {
+        try
+        {
+            using var tcp = new TcpClient { NoDelay = true, ReceiveTimeout = 800, SendTimeout = 800 };
+            var connectTask = tcp.ConnectAsync("127.0.0.1", port);
+            if (!connectTask.Wait(800) || !tcp.Connected) return null;
+
+            var stream = tcp.GetStream();
+            const string cmd = "host:version";
+            var req = Encoding.ASCII.GetBytes($"{cmd.Length:x4}{cmd}");
+            stream.Write(req, 0, req.Length);
+
+            var header = new byte[8];
+            var off = 0;
+            while (off < header.Length)
+            {
+                var n = stream.Read(header, off, header.Length - off);
+                if (n <= 0) return null;
+                off += n;
+            }
+
+            if (Encoding.ASCII.GetString(header, 0, 4) != "OKAY") return null;
+            if (!int.TryParse(Encoding.ASCII.GetString(header, 4, 4), System.Globalization.NumberStyles.HexNumber, null, out var len)
+                || len <= 0 || len > 32)
+            {
+                return null;
+            }
+
+            var body = new byte[len];
+            off = 0;
+            while (off < body.Length)
+            {
+                var n = stream.Read(body, off, body.Length - off);
+                if (n <= 0) return null;
+                off += n;
+            }
+
+            var hex = Encoding.ASCII.GetString(body).Trim();
+            return int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out var proto)
+                ? proto
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static List<AdbDeviceInfo> ParseDevices(string output)

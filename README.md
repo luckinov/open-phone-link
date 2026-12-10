@@ -1,59 +1,60 @@
 # 手机互联 · OpenPhoneLink
 
-> **当前发布版本：v1.9.0** · Windows (.NET 8 WPF) + Android (Kotlin / Jetpack Compose) · **GPL-3.0**
+> **当前发布版本：v2.0.0** · Windows (.NET 8 WPF) + Android (Kotlin / Jetpack Compose) · **GPL-3.0**
 >
-> **OpenPhoneLink（手机互联）** 是一款免费开源的跨端手机与电脑硬件能力互联工具：将 Android 手机的 **麦克风（「手机麦」）** 与 **系统媒体音频（「手机声」）** 低延迟打通到 Windows 电脑，支持 **USB (ADB)**、**局域网 WiFi** 与 **蓝牙 Classic RFCOMM** 三模传输。
+> **OpenPhoneLink（手机互联）** 是一款免费开源的跨端手机与电脑硬件能力互联工具：将 Android 手机的 **麦克风（「手机麦」）** 与 **系统媒体音频（「手机声」）** 低延迟打通到 Windows 电脑，原生支持 **全双通道并行** 与 **USB (ADB)**、**蓝牙 Classic RFCOMM**、**局域网 WiFi** 三模传输。
 >
-> *English Summary: **OpenPhoneLink** is an open-source (GPL-3.0) Windows + Android bridge that turns your Android phone into a low-latency virtual PC microphone ("Phone Mic") and forwards phone media audio to PC speakers ("Phone Audio") over USB ADB, LAN WiFi, or Bluetooth Classic RFCOMM.*
+> *English Summary: **OpenPhoneLink** is an open-source (GPL-3.0) Windows + Android hardware bridge featuring full dual-channel routing—turn your Android phone into a low-latency virtual PC microphone ("Phone Mic") and stream phone media audio to PC speakers ("Phone Audio") independently over USB ADB, Bluetooth Classic RFCOMM, or LAN WiFi.*
 
 ---
 
-## 核心功能
+## v2.0.0 核心亮点
 
-- **「手机麦」→ 电脑虚拟麦克风**
-  - 支持 **USB (ADB) / 局域网 WiFi / 蓝牙 RFCOMM** 三种传输模式，支持 16kHz / 44.1kHz / 48kHz、增益调节、噪声门、会议直通、耳返与一键静音。
-  - **试音自动联动开麦**：点击「试音」时若尚未开启手机麦，会自动连接手机并开启手机麦（自动解除 PC 侧静音），录 3 秒 WAV 并立即通过选定耳机/音箱回放检验。
-  - **防误切默认扬声器**：若 Windows 默认播放设备被意外切到 `CABLE Input`，主界面顶部会自动提醒并提供一键切回物理耳机/音箱按钮。
-- **「手机声」→ 电脑耳机/音箱**
-  - **USB 独占高清模式**：自动使用内置 `scrcpy`（Apache-2.0）音频直通，自动静音手机外放、免弹窗授权、低延迟零断流。
-  - **无线模式（局域网 / 蓝牙）**：自动跟随切换为 App 系统内录，蓝牙模式下采用无状态 4:1 **IMA-ADPCM** 编码传输 **48kHz 立体声（384 kbps）**，可与「手机麦」同时工作。
-  - 支持 PC 端 **混音 / 闪避 / 独享** 三种电脑声音混音模式。
-- **有线一键转蓝牙**
-  - 插着 USB 数据线点击「一键转蓝牙」，自动通过 ADB 读取手机蓝牙名称与 MAC、开启手机蓝牙、匹配或发起 Windows 配对并无缝切换为蓝牙无线连接（拔线不中断）。
-  - 支持 WinRT + Win32 双通道已配对枚举、Cached SDP 快速连接与 Uncached 自动降级。
-- **全局快捷键与托盘常驻**
-  - `Ctrl+Alt+Q`：一键开会 / 开关「手机麦」
-  - `Ctrl+Alt+S`：开关「手机声」
-  - `Ctrl+Alt+P`：显示 / 隐藏主窗口并置顶唤醒
-  - 支持关闭最小化到托盘、开机静默驻留托盘（`--tray`）、单实例静默唤醒。
+- **全新 Bento 小方块三页签界面**
+  - **主控台**：顶部三路通道状态只读预览（USB / 蓝牙 / 局域网，点击仅跳转查看、绝不误切当前连接）+ 左右独立「手机麦」「手机声」双卡，一屏免滚动操作。
+  - **设备与连接**：顶部「当前连接」摘要卡 + 三张连接方式对比与一键切换卡（清晰说明“为什么选它”与“正在用哪一路”），其余高级/排障与系统设置统一收进默认折叠的「高级连接与系统选项」。
+  - **拾音与声卡**：2×2 小方块网格分区管理 `拾音基础`、`调音与延迟`、`虚拟麦克风路由（VB-CABLE）` 与 `电脑播放与试音`。
+- **全双通道并行路由（PC + Android 双端升级）**
+  - 「手机麦」与「手机声」各自独立选择通道：支持 **「蓝牙手机麦 + USB 独占手机声」**、**「蓝牙手机麦 + 局域网手机声」**，甚至两台手机分别负责麦与声；
+  - 同通道同目标设备时自动智能共享单会话，100% 兼容单蓝牙 RFCOMM 端口与旧版手机端。
+- **无 ADB 蓝牙无线体验升级**
+  - 智能区分手机与耳机/手表/手柄外设，手机自动置顶；
+  - 一键 **「自动寻找在线手机」**、应用内 **10 秒扫描附近手机并 6 位码配对**、只读蓝牙链路状态预览；
+  - 实时显示 **首包 RTT 延迟（ms）、麦/声缓冲、实时码率与彩色信号质量胶囊**。
+- **PC 内嵌手机端 APK + 免数据线扫码安装**
+  - 安装包与便携包均内置手机端 APK，在「设备与连接 → 安装手机端」中打开零权限局域网二维码，手机一扫即可免数据线下载安装（亦支持 USB 一键推送）。
+- **软件内一键安装 VB-CABLE + 默认扬声器防劫持**
+  - 首次缺少虚拟麦克风时，支持直接点击 **「一键装虚拟麦」** 调用 Windows 官方 `winget` 安装原版 VB-CABLE（无需手动找网页、解压），并在装完后**自动把 Windows 默认播放设备切回原来的物理耳机/音箱**，避免安装后电脑无声。
+- **试音自动联动开麦 & 全局快捷键**
+  - 点击「试音」自动解除 PC 侧静音、自动开启手机麦、录 3 秒 WAV 并立即回放检验；
+  - 全局快捷键：`Ctrl+Alt+Q`（手机麦）、`Ctrl+Alt+S`（手机声）、`Ctrl+Alt+P`（显示/隐藏主窗口），支持开机静默驻留托盘。
 
 ---
 
-## v1.9.0 下载与安装
+## v2.0.0 下载与安装
 
-### 1. Windows PC 端
+### 1. Windows PC 端（推荐直接下载 `.exe` 安装包）
 
-1. 前往 [Releases](https://github.com/luckinov/open-phone-link/releases) 下载 `OpenPhoneLink-PC-v1.9.0-win-x64.zip`。
-2. 确保系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)（Windows 10 / 11 x64）。
-3. 解压压缩包后，双击 `启动手机互联.bat` 或 `PhoneBridgePc.exe` 运行。
+1. 前往 [Releases](https://github.com/luckinov/open-phone-link/releases/tag/v2.0.0) 下载：
+   - **标准安装程序（推荐）**：`OpenPhoneLink-Setup-v2.0.0.exe`（免管理员权限安装、自动创建桌面/开始菜单快捷方式、升级自动覆盖、支持系统卸载）。
+   - **免安装便携版**：`OpenPhoneLink-PC-v2.0.0-win-x64.zip`（解压后双击 `启动手机互联.bat` 或 `PhoneBridgePc.exe` 即可运行）。
+2. 运行环境：Windows 10 / 11 (x64) + [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)。
 
-> **说明**：为保持与历史版本的 100% 配置、开机自启和协议兼容，PC 端主程序文件名沿用 `PhoneBridgePc.exe`，界面与托盘已统一升级为 **手机互联 · OpenPhoneLink**。
+> **说明**：为保持与历史版本的 100% 配置、开机自启和协议兼容，PC 端主程序文件名沿用 `PhoneBridgePc.exe`，界面与快捷方式均已统一为 **手机互联 · OpenPhoneLink**。
 
 ### 2. 安装 VB-CABLE 虚拟声卡（使用「手机麦」必需）
 
-「手机麦」需要将手机采集到的声音写入虚拟麦克风回路，请安装免费虚拟声卡 **VB-CABLE**：
+- **最简单方式**：打开手机互联 PC 端，若尚未安装虚拟声卡，直接点击主控台或「拾音与声卡」中的 **「一键安装虚拟声卡（VB-CABLE）」**，软件将通过 Windows 官方 `winget` 自动安装并在装完后自动保护/恢复你的原默认扬声器。
+- **手动官网安装**：也可直接前往 [https://www.vb-cable.com/](https://www.vb-cable.com/)（Donationware，版权归 Vincent Burel / VB-Audio Software 所有）下载安装。
+- 在手机互联 PC 端确认写入目标为 `★ CABLE Input`，在 **腾讯会议 / 微信 / OBS / Discord** 等软件中选择 **`CABLE Output`** 作为麦克风即可。
 
-1. 前往官网下载：[https://www.vb-cable.com/](https://www.vb-cable.com/)（Donationware，版权归 Vincent Burel / VB-Audio Software 所有；程序界面内亦提供一键直达官网的引导按钮）。
-2. 解压后以管理员身份运行 `VBCABLE_Setup_x64.exe` 并点击 **Install Driver**，安装完成后按提示重启或在手机互联中点击「刷新声卡」。
-3. 在手机互联 PC 端选择 `★ CABLE Input` 作为写入目标；在 **腾讯会议 / 微信 / OBS / Discord** 等软件中选择 **`CABLE Output`** 作为麦克风。
-4. 若安装后电脑没声音（Windows 默认扬声器被改成了 `CABLE Input`），点击手机互联界面提示条中的 **「一键切回默认扬声器」** 即可恢复。
-
-> **合规声明**：本仓库源码与 GitHub Release 发布包均**不内嵌** VB-CABLE 安装器，请务必从 VB-Audio 官网自行下载安装。
+> **合规声明**：本仓库源码与 GitHub Release 发布包均**不内嵌** VB-CABLE 安装器，全部通过官方 `winget` 或官网引导获取。
 
 ### 3. Android 手机端
 
-- 支持 Android 7.0+（已在 ColorOS / OriginOS / Android 16 实测验证；「手机声」无线内录需 Android 10+）。
-- 用 **Android Studio** 打开本仓库 `android/` 目录，连接手机点击 **Run** 即可构建并安装「手机互联」App。
+- 支持 Android 7.0+（「手机声」无线内录需 Android 10+）。
+- **方式 A（最省事）**：安装 PC 端后，打开 **设备与连接 → 安装手机端**，用手机扫描屏幕二维码直接无线下载安装内置 APK，或插上数据线点「USB 一键安装」。
+- **方式 B（源码构建）**：用 **Android Studio** 打开本仓库 `android/` 目录，连接手机点击 **Run** 即可编译安装最新 v2.0.0（支持单机双通道多会话）。
 
 ---
 
@@ -61,7 +62,7 @@
 
 ```text
 open-phone-link/
-├── pc/         # Windows PC 端（C# / .NET 8 / WPF / WPF-UI / NAudio）
+├── pc/         # Windows PC 端（C# / .NET 8 / WPF / WPF-UI / NAudio / QRCoder / Inno Setup）
 ├── android/    # Android 手机端（Kotlin / Jetpack Compose / AudioRecord / AudioPlaybackCapture）
 ├── LICENSE     # GNU General Public License v3.0
 └── README.md
@@ -77,29 +78,31 @@ open-phone-link/
 # 需先安装 .NET 8 SDK
 dotnet build .\pc\PhoneBridgePc.csproj -c Release
 
-# 或发布运行目录
-dotnet publish .\pc\PhoneBridgePc.csproj -c Release -r win-x64 --self-contained false -o .\pc\publish -p:UseAppHost=true
+# 生成便携版 zip 与标准 .exe 安装包（需安装 Inno Setup 6：winget install JRSoftware.InnoSetup）
+powershell -ExecutionPolicy Bypass -File .\pc\package-release.ps1 -Version "2.0.0"
 ```
 
-如需在本地开发目录中直接启用 USB 独占高清「手机声」，可将 [scrcpy](https://github.com/Genymobile/scrcpy) Windows 发布包解压至 `pc/tools/scrcpy/`。
+如需在本地开发目录中启用 USB 独占高清「手机声」，可将 [scrcpy](https://github.com/Genymobile/scrcpy) Windows 发布包解压至 `pc/tools/scrcpy/`（推荐使用 Android Platform-Tools `36.0.0` 及以下稳定版 `adb.exe`，避开 `37.0.1` 的 Windows 管道空输出缺陷）。
 
 ### Android 端
 
-使用 Android Studio 打开 `android/` 目录，等待 Gradle Sync 完成后点击 **Run**，或在终端执行 Gradle 构建任务生成 APK。
+使用 Android Studio 打开 `android/` 目录，等待 Gradle Sync 完成后点击 **Run**，或通过 `Build → Build APK(s)` 导出 APK。
 
 ---
 
 ## 后续路线图（含 iOS 适配规划）
 
 - **iOS 手机端适配规划**：
-  - **「手机麦」跨端打通（高优先级）**：基于 Swift + `AVAudioEngine` / `AudioUnit` 采集 48kHz PCM 音频，复用现有 `PB` 帧协议，通过 **局域网 WiFi（Bonjour / UDP 发现）** 与 **USB（usbmuxd 端口转发）** 直连 Windows 端 OpenPhoneLink，实现 iPhone 变身电脑无线/有线麦克风。
-  - **「手机声」方向探索**：受 iOS 沙盒限制（无类 Android `REMOTE_SUBMIX` 全局免授权内录接口），后续计划评估 **Broadcast Upload Extension（ReplayKit）** 转发方案或结合轻量 AirPlay 音频接收方案，并在 PC 端与现有混音/闪避能力统一整合。
-- **更多硬件能力扩展**：预留协议帧已规划相机视频流（手机摄像头）、剪贴板与通知互联等模块。
+  - **Phase 1（WiFi 手机麦 MVP）**：基于 Swift + `AVAudioEngine` + `XcodeGen` + GitHub Actions `macos-latest` 云编译，100% 复用现有 `PB` 帧协议与 UDP 广播发现。
+  - **Phase 2（USB 有线 `usbmuxd` 通道）**：PC 端新增纯 C# `IosUsbMuxService` 直连本机 `127.0.0.1:27015` 转发 iPhone `28860` 端口，体验等价于 Android ADB。
+  - **Phase 3（ReplayKit 手机声）**：采用 `RPBroadcastUploadExtension` 通过本机回环向主 App 推流，严格控制 50MB 扩展内存红线。
+  - **Phase 4**：灵动岛 Live Activity、Bonjour/mDNS 发现与 TestFlight 自动分发。
 
 ---
 
 ## 开源协议与第三方致谢
 
 - 本项目全部源码基于 **GNU General Public License v3.0 (GPL-3.0)** 开源协议发布，详见 [`LICENSE`](./LICENSE)。
-- 感谢 [scrcpy](https://github.com/Genymobile/scrcpy)（Apache License 2.0，Copyright © Genymobile）为 USB 独占高清音频直通与 ADB 能力提供支持；Windows 发布包在 `tools\scrcpy\` 中附带其原版组件与 `LICENSE.txt`。
+- 感谢 [scrcpy](https://github.com/Genymobile/scrcpy)（Apache License 2.0，Copyright © Genymobile）为 USB 独占高清音频直通提供支持；Windows 发布包在 `tools\scrcpy\` 中附带其组件与 `LICENSE.txt`。
+- 感谢 [QRCoder](https://github.com/codebude/QRCoder)（MIT）、[WPF-UI](https://github.com/lepoco/wpfui)（MIT）与 [NAudio](https://github.com/naudio/NAudio)（MIT）。
 - 虚拟麦克风生态配合 [VB-CABLE](https://www.vb-cable.com/)（Donationware，Copyright © Vincent Burel / VB-Audio Software）使用，谨此致谢。

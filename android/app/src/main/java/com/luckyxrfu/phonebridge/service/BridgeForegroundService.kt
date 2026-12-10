@@ -3,9 +3,6 @@ package com.luckyxrfu.phonebridge.service
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
@@ -22,10 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.luckyxrfu.phonebridge.MainActivity
-import com.luckyxrfu.phonebridge.R
 import com.luckyxrfu.phonebridge.audio.ImaAdpcmCodec
 import com.luckyxrfu.phonebridge.audio.MicCaptureEngine
 import com.luckyxrfu.phonebridge.audio.PlaybackCaptureEngine
@@ -33,6 +27,7 @@ import com.luckyxrfu.phonebridge.protocol.BridgeConstants
 import com.luckyxrfu.phonebridge.protocol.BridgeFrameCodec
 import com.luckyxrfu.phonebridge.protocol.FrameType
 import com.luckyxrfu.phonebridge.state.BridgeStateStore
+import com.luckyxrfu.phonebridge.state.BridgeUiState
 import com.luckyxrfu.phonebridge.util.NetworkUtils
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -45,24 +40,59 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.ServerSocket
-import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class BridgeForegroundService : Service() {
 
+    private class ClientSession(
+        val sessionId: Long,
+        val transportKey: String,
+        val transportLabel: String,
+        val closeable: Closeable,
+        val writeLock: Any = Any()
+    ) {
+        @Volatile
+        var out: OutputStream? = null
+
+        @Volatile
+        var thread: Thread? = null
+
+        val closed = AtomicBoolean(false)
+
+        fun closeQuietly() {
+            if (closed.compareAndSet(false, true)) {
+                out = null
+                try { closeable.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
     private val running = AtomicBoolean(false)
     private val micEngine = MicCaptureEngine()
     private val playbackEngine = PlaybackCaptureEngine()
-    private val writeLock = Any()
-    private val clientSessionLock = Any()
-    private val sessionSeq = AtomicLong(0)
 
+    private val sessionLock = Any()
+    private val micLock = Any()
+    private val playbackLock = Any()
+    private val wakeLockLock = Any()
+    private val speakerMuteLock = Any()
+
+    private val sessionSeq = AtomicLong(0)
+    private val sessions = ConcurrentHashMap<Long, ClientSession>()
+
+    @Volatile
+    private var micOwnerSessionId: Long? = null
+
+    @Volatile
+    private var playbackOwnerSessionId: Long? = null
+
+    @Volatile
     private var mediaProjection: MediaProjection? = null
     private var mediaProjectionCallback: MediaProjection.Callback? = null
 
-    private val speakerMuteLock = Any()
     private var savedMusicVolume: Int? = null
     private var speakerMutedByBridge: Boolean = false
 
@@ -71,14 +101,6 @@ class BridgeForegroundService : Service() {
     private var serverThread: Thread? = null
     private var btServerThread: Thread? = null
     private var beaconThread: Thread? = null
-    private var clientThread: Thread? = null
-
-    @Volatile
-    private var activeSessionId: Long = 0
-    @Volatile
-    private var activeClientCloseable: Closeable? = null
-    @Volatile
-    private var activeClientOut: OutputStream? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -100,14 +122,21 @@ class BridgeForegroundService : Service() {
             ACTION_TOGGLE_MUTE -> {
                 val nextMuted = !BridgeStateStore.current.phoneMuted
                 micEngine.muted = nextMuted
-                BridgeStateStore.update { it.copy(phoneMuted = nextMuted) }
-                sendControlEventToClient(
-                    JSONObject().apply {
-                        put("module", "mic")
-                        put("event", "mute_changed")
-                        put("phoneMuted", nextMuted)
-                    }
-                )
+                BridgeStateStore.update {
+                    val updated = it.copy(phoneMuted = nextMuted)
+                    updated.copy(statusMessage = buildStatusMessage(updated))
+                }
+                val muteEvent = JSONObject().apply {
+                    put("module", "mic")
+                    put("event", "mute_changed")
+                    put("phoneMuted", nextMuted)
+                }
+                val ownerId = micOwnerSessionId
+                if (ownerId != null) {
+                    sendControlEventToSession(ownerId, muteEvent)
+                } else {
+                    broadcastControlEvent(muteEvent)
+                }
                 refreshNotification()
                 return START_STICKY
             }
@@ -130,28 +159,39 @@ class BridgeForegroundService : Service() {
             }
 
             ACTION_STOP_PLAYBACK -> {
-                playbackEngine.stop()
-                applyPhoneSpeakerMute(false)
+                val ownerId: Long?
+                synchronized(playbackLock) {
+                    ownerId = playbackOwnerSessionId
+                    playbackOwnerSessionId = null
+                    playbackEngine.stop()
+                    applyPhoneSpeakerMute(false)
+                }
                 BridgeStateStore.update {
-                    it.copy(
+                    val updated = it.copy(
                         playbackStreaming = false,
-                        playbackRmsDb = -60f,
-                        statusMessage = if (it.isStreaming) {
-                            "手机麦运行中 · ${it.sampleRate}Hz (${it.clientLabel})"
-                        } else if (it.clientConnected) {
-                            "已关闭手机声 · 已连接电脑 (${it.clientLabel})"
+                        playbackTransportLabel = "",
+                        playbackRmsDb = -60f
+                    )
+                    updated.copy(
+                        statusMessage = if (updated.isStreaming) {
+                            buildStatusMessage(updated)
+                        } else if (updated.clientConnected) {
+                            "已关闭手机声 · 已连接电脑 (${updated.clientLabel})"
                         } else {
                             "已关闭手机声"
                         }
                     )
                 }
                 releaseWakeLockIfIdle()
-                sendControlEventToClient(
-                    JSONObject().apply {
-                        put("module", "playback")
-                        put("event", "stopped")
-                    }
-                )
+                val stoppedEvent = JSONObject().apply {
+                    put("module", "playback")
+                    put("event", "stopped")
+                }
+                if (ownerId != null) {
+                    sendControlEventToSession(ownerId, stoppedEvent)
+                } else {
+                    broadcastControlEvent(stoppedEvent)
+                }
                 refreshNotification()
                 return START_STICKY
             }
@@ -234,6 +274,7 @@ class BridgeForegroundService : Service() {
             BridgeStateStore.update { it.copy(bluetoothReady = false) }
             return
         }
+        if (btServerThread?.isAlive == true) return
         btServerThread = Thread({ bluetoothAcceptLoop() }, "PhoneBridge-BtServer").apply {
             isDaemon = true
             start()
@@ -257,10 +298,15 @@ class BridgeForegroundService : Service() {
                 }
 
                 val remoteHost = client.inetAddress?.hostAddress ?: "PC"
-                val viaUsb = remoteHost == "127.0.0.1" || remoteHost == "::1"
+                val viaUsb = client.inetAddress?.isLoopbackAddress == true ||
+                    remoteHost == "127.0.0.1" ||
+                    remoteHost == "::1" ||
+                    remoteHost == "0:0:0:0:0:0:0:1"
+                val transportKey = if (viaUsb) TRANSPORT_KEY_USB else "$TRANSPORT_KEY_WIFI_PREFIX$remoteHost"
                 val label = if (viaUsb) "USB (ADB)" else "局域网 ($remoteHost)"
 
                 launchClientSession(
+                    transportKey = transportKey,
                     closeable = client,
                     transportLabel = label,
                     prepareStreams = {
@@ -272,11 +318,13 @@ class BridgeForegroundService : Service() {
                 )
             }
         } catch (e: Exception) {
-            BridgeStateStore.update {
-                it.copy(
-                    serviceRunning = false,
-                    statusMessage = "TCP 服务启动失败：${e.message}"
-                )
+            if (running.get()) {
+                BridgeStateStore.update {
+                    it.copy(
+                        serviceRunning = false,
+                        statusMessage = "TCP 服务启动失败：${e.message}"
+                    )
+                }
             }
         }
     }
@@ -311,6 +359,7 @@ class BridgeForegroundService : Service() {
                 }
 
                 launchClientSession(
+                    transportKey = TRANSPORT_KEY_BT,
                     closeable = btSocket,
                     transportLabel = "蓝牙 ($remoteName)",
                     prepareStreams = {
@@ -328,39 +377,64 @@ class BridgeForegroundService : Service() {
     }
 
     private fun launchClientSession(
+        transportKey: String,
         closeable: Closeable,
         transportLabel: String,
         prepareStreams: () -> Pair<InputStream, OutputStream>
     ) {
         val mySessionId = sessionSeq.incrementAndGet()
-        synchronized(clientSessionLock) {
-            // Cleanly stop previous mic, playback & socket before handing off to the new session
-            activeSessionId = mySessionId
-            micEngine.stop()
-            playbackEngine.stop()
-            applyPhoneSpeakerMute(false)
-            releaseWakeLock()
-            closeActiveClient()
+        val newSession = ClientSession(
+            sessionId = mySessionId,
+            transportKey = transportKey,
+            transportLabel = transportLabel,
+            closeable = closeable
+        )
 
-            val prev = clientThread
-            if (prev != null && prev.isAlive) {
-                prev.interrupt()
-                try { prev.join(400) } catch (_: Exception) {}
+        val evicted = mutableListOf<ClientSession>()
+        synchronized(sessionLock) {
+            if (!running.get()) {
+                newSession.closeQuietly()
+                return
             }
-
-            clientThread = Thread({
-                handleClientSession(mySessionId, closeable, transportLabel, prepareStreams)
-            }, "PhoneBridge-Client-$mySessionId").apply {
-                isDaemon = true
-                start()
+            for (existing in sessions.values) {
+                if (existing.transportKey == transportKey) {
+                    if (sessions.remove(existing.sessionId, existing)) {
+                        evicted.add(existing)
+                    }
+                }
             }
+            sessions[mySessionId] = newSession
         }
+
+        // Only tear down stale sessions on the SAME transportKey; other channels stay untouched
+        for (old in evicted) {
+            old.closeQuietly()
+            old.thread?.interrupt()
+            val (stoppedMic, stoppedPlayback) = releaseSessionModules(old.sessionId)
+            if (stoppedMic || stoppedPlayback) {
+                syncSessionUiState(stoppedMic = stoppedMic, stoppedPlayback = stoppedPlayback)
+                releaseWakeLockIfIdle()
+            }
+            try { old.thread?.join(300) } catch (_: Exception) {}
+        }
+
+        if (!running.get() || newSession.closed.get()) {
+            sessions.remove(mySessionId, newSession)
+            newSession.closeQuietly()
+            return
+        }
+
+        val thread = Thread({
+            handleClientSession(newSession, prepareStreams)
+        }, "PhoneBridge-Client-$mySessionId-$transportKey").apply {
+            isDaemon = true
+        }
+        newSession.thread = thread
+        thread.start()
     }
 
     private fun handleClientSession(
-        sessionId: Long,
-        closeable: Closeable,
-        transportLabel: String,
+        session: ClientSession,
         prepareStreams: () -> Pair<InputStream, OutputStream>
     ) {
         try {
@@ -368,21 +442,13 @@ class BridgeForegroundService : Service() {
             val out = BufferedOutputStream(rawOut, 8192)
             val input = DataInputStream(BufferedInputStream(rawIn, 8192))
 
-            if (activeSessionId != sessionId) {
-                try { closeable.close() } catch (_: Exception) {}
+            if (!running.get() || session.closed.get() || sessions[session.sessionId] !== session) {
+                session.closeQuietly()
                 return
             }
 
-            activeClientCloseable = closeable
-            activeClientOut = out
-
-            BridgeStateStore.update {
-                it.copy(
-                    clientConnected = true,
-                    clientLabel = transportLabel,
-                    statusMessage = "已连接电脑 · $transportLabel"
-                )
-            }
+            session.out = out
+            syncSessionUiState()
             refreshNotification()
 
             // Send HELLO handshake
@@ -390,45 +456,59 @@ class BridgeForegroundService : Service() {
                 deviceName = deviceDisplayName(),
                 lanIps = NetworkUtils.getLocalIpv4Addresses()
             )
-            synchronized(writeLock) {
+            synchronized(session.writeLock) {
                 BridgeFrameCodec.writeJson(out, FrameType.HELLO, hello)
             }
 
             // Read control frames from PC
-            while (running.get() && activeSessionId == sessionId) {
+            while (running.get() && !session.closed.get() && sessions[session.sessionId] === session) {
                 val frame = BridgeFrameCodec.readFrame(input) ?: break
                 if (frame.type == FrameType.CONTROL) {
                     val json = JSONObject(String(frame.payload, Charsets.UTF_8))
-                    handleControlMessage(sessionId, json)
+                    handleControlMessage(session, json)
                 }
             }
         } catch (_: Exception) {
             // Client disconnected or network reset
         } finally {
-            try { closeable.close() } catch (_: Exception) {}
-            if (activeSessionId == sessionId) {
-                micEngine.stop()
-                playbackEngine.stop()
-                applyPhoneSpeakerMute(false)
-                releaseWakeLock()
-                closeActiveClient()
-                BridgeStateStore.update {
-                    it.copy(
-                        clientConnected = false,
-                        clientLabel = "",
-                        isStreaming = false,
-                        playbackStreaming = false,
-                        rmsDb = -60f,
-                        playbackRmsDb = -60f,
-                        statusMessage = if (running.get()) "电脑已断开，等待重新连接…" else "服务已停止"
-                    )
-                }
-                refreshNotification()
-            }
+            session.closeQuietly()
+            sessions.remove(session.sessionId, session)
+
+            val (stoppedMic, stoppedPlayback) = releaseSessionModules(session.sessionId)
+            syncSessionUiState(
+                stoppedMic = stoppedMic,
+                stoppedPlayback = stoppedPlayback,
+                disconnectedEmptyHint = true
+            )
+            releaseWakeLockIfIdle()
+            refreshNotification()
         }
     }
 
-    private fun handleControlMessage(sessionId: Long, json: JSONObject) {
+    private fun releaseSessionModules(sessionId: Long): Pair<Boolean, Boolean> {
+        var stoppedMic = false
+        synchronized(micLock) {
+            if (micOwnerSessionId == sessionId) {
+                micOwnerSessionId = null
+                micEngine.stop()
+                stoppedMic = true
+            }
+        }
+
+        var stoppedPlayback = false
+        synchronized(playbackLock) {
+            if (playbackOwnerSessionId == sessionId) {
+                playbackOwnerSessionId = null
+                playbackEngine.stop()
+                applyPhoneSpeakerMute(false)
+                stoppedPlayback = true
+            }
+        }
+
+        return Pair(stoppedMic, stoppedPlayback)
+    }
+
+    private fun handleControlMessage(session: ClientSession, json: JSONObject) {
         val module = json.optString("module")
         val action = json.optString("action")
 
@@ -440,7 +520,7 @@ class BridgeForegroundService : Service() {
                     put("clientTs", json.optLong("clientTs"))
                 }
             }
-            sendControlEventToClient(pong)
+            sendControlEventToSession(session, pong)
             return
         }
 
@@ -459,26 +539,43 @@ class BridgeForegroundService : Service() {
                             )
                         }
                     }
-                    startMicStreaming(sessionId, sampleRate, source, frameMs)
+                    startMicStreaming(session, sampleRate, source, frameMs)
                 }
 
                 "stop" -> {
-                    micEngine.stop()
-                    BridgeStateStore.update {
-                        it.copy(
-                            isStreaming = false,
-                            rmsDb = -60f,
-                            statusMessage = if (it.playbackStreaming) "仅手机声音传输中（已关闭麦克风）" else "已暂停麦克风采集"
-                        )
+                    var stopped = false
+                    synchronized(micLock) {
+                        if (micOwnerSessionId == session.sessionId || micOwnerSessionId == null) {
+                            micOwnerSessionId = null
+                            micEngine.stop()
+                            stopped = true
+                        }
                     }
-                    releaseWakeLockIfIdle()
-                    sendControlEventToClient(
+                    if (stopped) {
+                        BridgeStateStore.update {
+                            val updated = it.copy(
+                                isStreaming = false,
+                                micTransportLabel = "",
+                                rmsDb = -60f
+                            )
+                            updated.copy(
+                                statusMessage = if (updated.playbackStreaming) {
+                                    "仅手机声音传输中（已关闭麦克风 · ${updated.playbackTransportLabel.ifBlank { updated.clientLabel }}）"
+                                } else {
+                                    "已暂停麦克风采集"
+                                }
+                            )
+                        }
+                        releaseWakeLockIfIdle()
+                        refreshNotification()
+                    }
+                    sendControlEventToSession(
+                        session,
                         JSONObject().apply {
                             put("module", "mic")
                             put("event", "stopped")
                         }
                     )
-                    refreshNotification()
                 }
             }
             return
@@ -495,7 +592,7 @@ class BridgeForegroundService : Service() {
                         val mute = json.optBoolean("mutePhoneSpeaker", true)
                         BridgeStateStore.update { it.copy(autoMuteSpeaker = mute) }
                     }
-                    startPlaybackStreaming(sessionId, sampleRate, channels, frameMs, codec)
+                    startPlaybackStreaming(session, sampleRate, channels, frameMs, codec)
                 }
 
                 "set_mute_speaker" -> {
@@ -509,27 +606,40 @@ class BridgeForegroundService : Service() {
                 }
 
                 "stop" -> {
-                    playbackEngine.stop()
-                    applyPhoneSpeakerMute(false)
-                    BridgeStateStore.update {
-                        it.copy(
-                            playbackStreaming = false,
-                            playbackRmsDb = -60f,
-                            statusMessage = if (it.isStreaming) {
-                                "手机麦运行中 · ${it.sampleRate}Hz (${it.clientLabel})"
-                            } else {
-                                "已关闭手机声 · 已连接电脑 (${it.clientLabel})"
-                            }
-                        )
+                    var stopped = false
+                    synchronized(playbackLock) {
+                        if (playbackOwnerSessionId == session.sessionId || playbackOwnerSessionId == null) {
+                            playbackOwnerSessionId = null
+                            playbackEngine.stop()
+                            applyPhoneSpeakerMute(false)
+                            stopped = true
+                        }
                     }
-                    releaseWakeLockIfIdle()
-                    sendControlEventToClient(
+                    if (stopped) {
+                        BridgeStateStore.update {
+                            val updated = it.copy(
+                                playbackStreaming = false,
+                                playbackTransportLabel = "",
+                                playbackRmsDb = -60f
+                            )
+                            updated.copy(
+                                statusMessage = if (updated.isStreaming) {
+                                    buildStatusMessage(updated)
+                                } else {
+                                    "已关闭手机声 · 已连接电脑 (${updated.clientLabel})"
+                                }
+                            )
+                        }
+                        releaseWakeLockIfIdle()
+                        refreshNotification()
+                    }
+                    sendControlEventToSession(
+                        session,
                         JSONObject().apply {
                             put("module", "playback")
                             put("event", "stopped")
                         }
                     )
-                    refreshNotification()
                 }
             }
         }
@@ -542,40 +652,50 @@ class BridgeForegroundService : Service() {
             val proj = mgr.getMediaProjection(resultCode, data) ?: return
             val cb = object : MediaProjection.Callback() {
                 override fun onStop() {
-                    playbackEngine.stop()
-                    applyPhoneSpeakerMute(false)
-                    mediaProjection = null
-                    mediaProjectionCallback = null
+                    val ownerId: Long?
+                    synchronized(playbackLock) {
+                        ownerId = playbackOwnerSessionId
+                        playbackOwnerSessionId = null
+                        playbackEngine.stop()
+                        applyPhoneSpeakerMute(false)
+                        mediaProjection = null
+                        mediaProjectionCallback = null
+                    }
                     BridgeStateStore.update {
-                        it.copy(
+                        val updated = it.copy(
                             playbackAuthorized = false,
                             playbackStreaming = false,
-                            playbackRmsDb = -60f,
-                            statusMessage = if (it.isStreaming) "手机麦运行中 · 手机声授权已失效" else "手机声共享已停止"
+                            playbackTransportLabel = "",
+                            playbackRmsDb = -60f
+                        )
+                        updated.copy(
+                            statusMessage = if (updated.isStreaming) {
+                                "手机麦运行中 (${updated.micTransportLabel.ifBlank { updated.clientLabel }}) · 手机声授权已失效"
+                            } else {
+                                "手机声共享已停止"
+                            }
                         )
                     }
                     releaseWakeLockIfIdle()
-                    sendControlEventToClient(
-                        JSONObject().apply {
-                            put("module", "playback")
-                            put("event", "stopped")
-                        }
-                    )
+                    val stoppedEvent = JSONObject().apply {
+                        put("module", "playback")
+                        put("event", "stopped")
+                    }
+                    if (ownerId != null) {
+                        sendControlEventToSession(ownerId, stoppedEvent)
+                    } else {
+                        broadcastControlEvent(stoppedEvent)
+                    }
                     refreshNotification()
                 }
             }
             proj.registerCallback(cb, Handler(Looper.getMainLooper()))
-            mediaProjection = proj
-            mediaProjectionCallback = cb
+            synchronized(playbackLock) {
+                mediaProjection = proj
+                mediaProjectionCallback = cb
+            }
             BridgeStateStore.update { it.copy(playbackAuthorized = true) }
-
-            // Notify PC that phone audio playback capture is now authorized and ready
-            sendControlEventToClient(
-                JSONObject().apply {
-                    put("module", "playback")
-                    put("event", "ready")
-                }
-            )
+            onPlaybackProjectionReady()
         } catch (e: Exception) {
             BridgeStateStore.update {
                 it.copy(playbackAuthorized = false, statusMessage = "共享手机声音授权失败：${e.message}")
@@ -583,31 +703,66 @@ class BridgeForegroundService : Service() {
         }
     }
 
+    private fun onPlaybackProjectionReady() {
+        sendPlaybackReadyToClient()
+        refreshNotification()
+    }
+
+    private fun sendPlaybackReadyToClient() {
+        val readyEvent = JSONObject().apply {
+            put("module", "playback")
+            put("event", "ready")
+        }
+        val ownerId = playbackOwnerSessionId
+        if (ownerId != null && sessions.containsKey(ownerId)) {
+            sendControlEventToSession(ownerId, readyEvent)
+        }
+        // Broadcast to all connected sessions so any channel awaiting authorization can start immediately
+        for (session in sessions.values) {
+            if (session.sessionId != ownerId) {
+                sendControlEventToSession(session, readyEvent)
+            }
+        }
+    }
+
     private fun releaseMediaProjection() {
-        playbackEngine.stop()
-        applyPhoneSpeakerMute(false)
-        val proj = mediaProjection
-        val cb = mediaProjectionCallback
-        mediaProjection = null
-        mediaProjectionCallback = null
+        val proj: MediaProjection?
+        val cb: MediaProjection.Callback?
+        synchronized(playbackLock) {
+            playbackOwnerSessionId = null
+            playbackEngine.stop()
+            applyPhoneSpeakerMute(false)
+            proj = mediaProjection
+            cb = mediaProjectionCallback
+            mediaProjection = null
+            mediaProjectionCallback = null
+        }
         if (proj != null) {
             try {
                 if (cb != null) proj.unregisterCallback(cb)
                 proj.stop()
             } catch (_: Exception) {}
         }
-        BridgeStateStore.update { it.copy(playbackAuthorized = false, playbackStreaming = false) }
+        BridgeStateStore.update {
+            it.copy(
+                playbackAuthorized = false,
+                playbackStreaming = false,
+                playbackTransportLabel = "",
+                playbackRmsDb = -60f
+            )
+        }
     }
 
     private fun startPlaybackStreaming(
-        sessionId: Long,
+        session: ClientSession,
         sampleRate: Int,
         channels: Int,
         frameMs: Int,
         codec: String = "pcm"
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            sendControlEventToClient(
+            sendControlEventToSession(
+                session,
                 JSONObject().apply {
                     put("module", "playback")
                     put("event", "error")
@@ -617,9 +772,124 @@ class BridgeForegroundService : Service() {
             return
         }
 
-        val proj = mediaProjection
-        if (proj == null) {
-            sendControlEventToClient(
+        val useAdpcm = codec.equals("adpcm", ignoreCase = true)
+        var previousOwner: ClientSession? = null
+        var needPermission = false
+        var started = false
+
+        synchronized(playbackLock) {
+            if (session.closed.get() || sessions[session.sessionId] !== session) return
+
+            val proj = mediaProjection
+            if (proj == null) {
+                needPermission = true
+            } else {
+                val prevId = playbackOwnerSessionId
+                if (prevId != null && prevId != session.sessionId) {
+                    previousOwner = sessions[prevId]
+                }
+                playbackOwnerSessionId = session.sessionId
+
+                started = playbackEngine.start(
+                    mediaProjection = proj,
+                    sampleRate = sampleRate,
+                    channels = channels,
+                    frameMs = frameMs,
+                    onFrame = { seq, pcm, len ->
+                        if (playbackOwnerSessionId != session.sessionId) {
+                            throw IllegalStateException("Session superseded")
+                        }
+                        val out = session.out ?: throw IllegalStateException("Playback session closed")
+                        if (useAdpcm) {
+                            val adpcm = ImaAdpcmCodec.encodeFromPcm16(pcm, len, channels)
+                            try {
+                                synchronized(session.writeLock) {
+                                    BridgeFrameCodec.writePhoneAudioAdpcm(out, seq, adpcm, adpcm.size)
+                                }
+                            } catch (e: Exception) {
+                                session.closeQuietly()
+                                throw e
+                            }
+                        } else {
+                            try {
+                                synchronized(session.writeLock) {
+                                    BridgeFrameCodec.writePhoneAudioPcm(out, seq, pcm, len)
+                                }
+                            } catch (e: Exception) {
+                                session.closeQuietly()
+                                throw e
+                            }
+                        }
+                        if ((seq and 3) == 0) {
+                            val db = computePcm16RmsDb(pcm, len)
+                            BridgeStateStore.update {
+                                it.copy(
+                                    playbackFramesSent = seq.toLong() + 1L,
+                                    playbackRmsDb = db
+                                )
+                            }
+                        }
+                    },
+                    onError = { msg ->
+                        if (playbackOwnerSessionId == session.sessionId) {
+                            playbackOwnerSessionId = null
+                            applyPhoneSpeakerMute(false)
+                            BridgeStateStore.update {
+                                it.copy(
+                                    playbackStreaming = false,
+                                    playbackTransportLabel = "",
+                                    playbackRmsDb = -60f,
+                                    statusMessage = msg
+                                )
+                            }
+                            releaseWakeLockIfIdle()
+                            refreshNotification()
+                        }
+                        sendControlEventToSession(
+                            session,
+                            JSONObject().apply {
+                                put("module", "playback")
+                                put("event", "error")
+                                put("message", msg)
+                            }
+                        )
+                    }
+                )
+
+                if (started) {
+                    acquireWakeLock()
+                    if (BridgeStateStore.current.autoMuteSpeaker) {
+                        applyPhoneSpeakerMute(true)
+                    }
+                    BridgeStateStore.update {
+                        val updated = it.copy(
+                            playbackStreaming = true,
+                            playbackTransportLabel = session.transportLabel,
+                            playbackSampleRate = sampleRate,
+                            playbackFrameMs = frameMs
+                        )
+                        updated.copy(statusMessage = buildStatusMessage(updated))
+                    }
+                } else {
+                    if (playbackOwnerSessionId == session.sessionId) {
+                        playbackOwnerSessionId = null
+                    }
+                    applyPhoneSpeakerMute(false)
+                    BridgeStateStore.update {
+                        it.copy(
+                            playbackStreaming = false,
+                            playbackTransportLabel = "",
+                            playbackRmsDb = -60f
+                        )
+                    }
+                    releaseWakeLockIfIdle()
+                }
+            }
+        }
+
+        if (needPermission) {
+            sendControlEventToSession(
+                session,
                 JSONObject().apply {
                     put("module", "playback")
                     put("event", "need_permission")
@@ -629,73 +899,19 @@ class BridgeForegroundService : Service() {
             return
         }
 
-        val useAdpcm = codec.equals("adpcm", ignoreCase = true)
-        val started = playbackEngine.start(
-            mediaProjection = proj,
-            sampleRate = sampleRate,
-            channels = channels,
-            frameMs = frameMs,
-            onFrame = { seq, pcm, len ->
-                if (activeSessionId != sessionId) throw IllegalStateException("Session superseded")
-                val out = activeClientOut ?: throw IllegalStateException("No active PC client")
-                if (useAdpcm) {
-                    val adpcm = ImaAdpcmCodec.encodeFromPcm16(pcm, len, channels)
-                    synchronized(writeLock) {
-                        BridgeFrameCodec.writePhoneAudioAdpcm(out, seq, adpcm, adpcm.size)
-                    }
-                } else {
-                    synchronized(writeLock) {
-                        BridgeFrameCodec.writePhoneAudioPcm(out, seq, pcm, len)
-                    }
+        previousOwner?.let { prev ->
+            sendControlEventToSession(
+                prev,
+                JSONObject().apply {
+                    put("module", "playback")
+                    put("event", "stopped")
                 }
-                if ((seq and 3) == 0) {
-                    val db = computePcm16RmsDb(pcm, len)
-                    BridgeStateStore.update {
-                        it.copy(
-                            playbackFramesSent = seq.toLong() + 1L,
-                            playbackRmsDb = db
-                        )
-                    }
-                }
-            },
-            onError = { msg ->
-                applyPhoneSpeakerMute(false)
-                BridgeStateStore.update {
-                    it.copy(
-                        playbackStreaming = false,
-                        playbackRmsDb = -60f,
-                        statusMessage = msg
-                    )
-                }
-                releaseWakeLockIfIdle()
-                sendControlEventToClient(
-                    JSONObject().apply {
-                        put("module", "playback")
-                        put("event", "error")
-                        put("message", msg)
-                    }
-                )
-            }
-        )
+            )
+        }
 
         if (started) {
-            acquireWakeLock()
-            if (BridgeStateStore.current.autoMuteSpeaker) {
-                applyPhoneSpeakerMute(true)
-            }
-            BridgeStateStore.update {
-                it.copy(
-                    playbackStreaming = true,
-                    playbackSampleRate = sampleRate,
-                    playbackFrameMs = frameMs,
-                    statusMessage = if (it.isStreaming) {
-                        "手机麦 + 手机声运行中 (${it.clientLabel})"
-                    } else {
-                        "手机声运行中 · ${sampleRate / 1000}kHz 立体声 (${it.clientLabel})"
-                    }
-                )
-            }
-            sendControlEventToClient(
+            sendControlEventToSession(
+                session,
                 JSONObject().apply {
                     put("module", "playback")
                     put("event", "started")
@@ -703,8 +919,8 @@ class BridgeForegroundService : Service() {
                     put("channels", channels)
                 }
             )
-            refreshNotification()
         }
+        refreshNotification()
     }
 
     private fun computePcm16RmsDb(pcm: ByteArray, len: Int): Float {
@@ -725,9 +941,10 @@ class BridgeForegroundService : Service() {
         return if (rms <= 1e-4) -60f else (20.0 * kotlin.math.log10(rms)).toFloat().coerceIn(-60f, 0f)
     }
 
-    private fun startMicStreaming(sessionId: Long, sampleRate: Int, source: String, frameMs: Int) {
+    private fun startMicStreaming(session: ClientSession, sampleRate: Int, source: String, frameMs: Int) {
         if (!hasRecordPermission()) {
-            sendControlEventToClient(
+            sendControlEventToSession(
+                session,
                 JSONObject().apply {
                     put("module", "mic")
                     put("event", "error")
@@ -737,64 +954,134 @@ class BridgeForegroundService : Service() {
             return
         }
 
-        val current = BridgeStateStore.current
-        micEngine.muted = current.phoneMuted
+        var previousOwner: ClientSession? = null
+        var started = false
+        var currentPhoneMuted = false
 
-        val started = micEngine.start(
-            sampleRate = sampleRate,
-            sourceName = source,
-            frameMs = frameMs,
-            enableNs = current.enableNs,
-            enableAec = current.enableAec,
-            enableAgc = current.enableAgc,
-            onFrame = { seq, pcm, len ->
-                if (activeSessionId != sessionId) throw IllegalStateException("Session superseded")
-                val out = activeClientOut ?: throw IllegalStateException("No active PC client")
-                synchronized(writeLock) {
-                    BridgeFrameCodec.writeMicPcm(out, seq, pcm, len)
-                }
-                if ((seq and 31) == 0) {
-                    BridgeStateStore.update { it.copy(micFramesSent = seq.toLong() + 1L) }
-                }
-            },
-            onLevelDb = { db ->
-                BridgeStateStore.update { it.copy(rmsDb = db) }
-            },
-            onError = { msg ->
-                BridgeStateStore.update { it.copy(isStreaming = false, statusMessage = msg) }
-                sendControlEventToClient(
-                    JSONObject().apply {
-                        put("module", "mic")
-                        put("event", "error")
-                        put("message", msg)
-                    }
-                )
+        synchronized(micLock) {
+            if (session.closed.get() || sessions[session.sessionId] !== session) return
+
+            val prevId = micOwnerSessionId
+            if (prevId != null && prevId != session.sessionId) {
+                previousOwner = sessions[prevId]
             }
-        )
+            micOwnerSessionId = session.sessionId
+
+            val current = BridgeStateStore.current
+            currentPhoneMuted = current.phoneMuted
+            micEngine.muted = currentPhoneMuted
+
+            started = micEngine.start(
+                sampleRate = sampleRate,
+                sourceName = source,
+                frameMs = frameMs,
+                enableNs = current.enableNs,
+                enableAec = current.enableAec,
+                enableAgc = current.enableAgc,
+                onFrame = { seq, pcm, len ->
+                    if (micOwnerSessionId != session.sessionId) {
+                        throw IllegalStateException("Session superseded")
+                    }
+                    val out = session.out ?: throw IllegalStateException("Mic session closed")
+                    try {
+                        synchronized(session.writeLock) {
+                            BridgeFrameCodec.writeMicPcm(out, seq, pcm, len)
+                        }
+                    } catch (e: Exception) {
+                        session.closeQuietly()
+                        throw e
+                    }
+                    if ((seq and 31) == 0) {
+                        BridgeStateStore.update { it.copy(micFramesSent = seq.toLong() + 1L) }
+                    }
+                },
+                onLevelDb = { db ->
+                    if (micOwnerSessionId == session.sessionId || db <= -59.5f) {
+                        BridgeStateStore.update {
+                            if (micOwnerSessionId == session.sessionId || !it.isStreaming) {
+                                it.copy(rmsDb = db)
+                            } else {
+                                it
+                            }
+                        }
+                    }
+                },
+                onError = { msg ->
+                    if (micOwnerSessionId == session.sessionId) {
+                        micOwnerSessionId = null
+                        BridgeStateStore.update {
+                            it.copy(
+                                isStreaming = false,
+                                micTransportLabel = "",
+                                rmsDb = -60f,
+                                statusMessage = msg
+                            )
+                        }
+                        releaseWakeLockIfIdle()
+                        refreshNotification()
+                    }
+                    sendControlEventToSession(
+                        session,
+                        JSONObject().apply {
+                            put("module", "mic")
+                            put("event", "error")
+                            put("message", msg)
+                        }
+                    )
+                }
+            )
+
+            if (started) {
+                acquireWakeLock()
+                BridgeStateStore.update {
+                    val updated = it.copy(
+                        isStreaming = true,
+                        micTransportLabel = session.transportLabel,
+                        sampleRate = sampleRate,
+                        frameMs = frameMs,
+                        audioSource = source,
+                        micFramesSent = 0L
+                    )
+                    updated.copy(statusMessage = buildStatusMessage(updated))
+                }
+            } else {
+                if (micOwnerSessionId == session.sessionId) {
+                    micOwnerSessionId = null
+                }
+                BridgeStateStore.update {
+                    it.copy(
+                        isStreaming = false,
+                        micTransportLabel = "",
+                        rmsDb = -60f
+                    )
+                }
+                releaseWakeLockIfIdle()
+            }
+        }
+
+        previousOwner?.let { prev ->
+            sendControlEventToSession(
+                prev,
+                JSONObject().apply {
+                    put("module", "mic")
+                    put("event", "stopped")
+                }
+            )
+        }
 
         if (started) {
-            acquireWakeLock()
-            BridgeStateStore.update {
-                it.copy(
-                    isStreaming = true,
-                    sampleRate = sampleRate,
-                    frameMs = frameMs,
-                    audioSource = source,
-                    micFramesSent = 0L,
-                    statusMessage = "麦克风传输中 · ${sampleRate}Hz / ${frameMs}ms (${it.clientLabel})"
-                )
-            }
-            sendControlEventToClient(
+            sendControlEventToSession(
+                session,
                 JSONObject().apply {
                     put("module", "mic")
                     put("event", "started")
                     put("sampleRate", sampleRate)
                     put("source", source)
-                    put("phoneMuted", current.phoneMuted)
+                    put("phoneMuted", currentPhoneMuted)
                 }
             )
-            refreshNotification()
         }
+        refreshNotification()
     }
 
     private fun discoveryBeaconLoop() {
@@ -834,10 +1121,16 @@ class BridgeForegroundService : Service() {
         }
     }
 
-    private fun sendControlEventToClient(json: JSONObject) {
-        val out = activeClientOut ?: return
+    private fun sendControlEventToSession(sessionId: Long, json: JSONObject) {
+        val session = sessions[sessionId] ?: return
+        sendControlEventToSession(session, json)
+    }
+
+    private fun sendControlEventToSession(session: ClientSession, json: JSONObject) {
+        val out = session.out ?: return
+        if (session.closed.get()) return
         try {
-            synchronized(writeLock) {
+            synchronized(session.writeLock) {
                 BridgeFrameCodec.writeJson(out, FrameType.CONTROL, json)
             }
         } catch (_: Exception) {
@@ -845,13 +1138,102 @@ class BridgeForegroundService : Service() {
         }
     }
 
+    private fun broadcastControlEvent(json: JSONObject) {
+        for (session in sessions.values) {
+            sendControlEventToSession(session, json)
+        }
+    }
+
+    private fun syncSessionUiState(
+        stoppedMic: Boolean = false,
+        stoppedPlayback: Boolean = false,
+        disconnectedEmptyHint: Boolean = false
+    ) {
+        val liveSessions = sessions.values
+            .filter { !it.closed.get() }
+            .sortedBy { it.sessionId }
+        val labels = liveSessions.map { it.transportLabel }
+        val aggregatedLabel = labels.joinToString(" + ")
+        val connected = labels.isNotEmpty()
+        val micLabel = micOwnerSessionId?.let { sessions[it]?.transportLabel } ?: ""
+        val playbackLabel = playbackOwnerSessionId?.let { sessions[it]?.transportLabel } ?: ""
+
+        BridgeStateStore.update { prev ->
+            val updated = prev.copy(
+                clientConnected = connected,
+                clientLabel = aggregatedLabel,
+                connectedChannels = labels,
+                micTransportLabel = if (stoppedMic) "" else micLabel,
+                playbackTransportLabel = if (stoppedPlayback) "" else playbackLabel,
+                isStreaming = if (stoppedMic) false else prev.isStreaming && micOwnerSessionId != null,
+                playbackStreaming = if (stoppedPlayback) false else prev.playbackStreaming && playbackOwnerSessionId != null,
+                rmsDb = if (stoppedMic) -60f else prev.rmsDb,
+                playbackRmsDb = if (stoppedPlayback) -60f else prev.playbackRmsDb
+            )
+            val status = if (!connected && disconnectedEmptyHint) {
+                if (running.get()) "电脑已断开，等待重新连接…" else "服务已停止"
+            } else {
+                buildStatusMessage(updated)
+            }
+            updated.copy(statusMessage = status)
+        }
+    }
+
+    private fun buildStatusMessage(s: BridgeUiState): String {
+        val micTag = s.micTransportLabel.ifBlank { s.clientLabel }
+        val playTag = s.playbackTransportLabel.ifBlank { s.clientLabel }
+        return when {
+            s.usbExclusiveAudioActive && s.isStreaming ->
+                "手机麦 ($micTag) + 手机声 (USB 独占) 双通道运行中"
+            s.playbackStreaming && s.isStreaming -> {
+                if (s.micTransportLabel.isNotBlank() &&
+                    s.playbackTransportLabel.isNotBlank() &&
+                    s.micTransportLabel != s.playbackTransportLabel
+                ) {
+                    "双通道运行中 · 麦: ${s.micTransportLabel} | 声: ${s.playbackTransportLabel}"
+                } else {
+                    "手机麦 + 手机声运行中 (${s.clientLabel})"
+                }
+            }
+            s.usbExclusiveAudioActive ->
+                "手机声运行中（USB 独占 · 手机外放已静音）"
+            s.playbackStreaming ->
+                "手机声运行中 · ${s.playbackSampleRate / 1000}kHz 立体声 ($playTag)"
+            s.isStreaming && s.phoneMuted ->
+                "手机麦已静音 · ${s.sampleRate}Hz ($micTag)"
+            s.isStreaming ->
+                "手机麦运行中 · ${s.sampleRate}Hz / ${s.frameMs}ms ($micTag)"
+            s.connectedChannels.size >= 2 ->
+                "双通道已连接 · ${s.clientLabel}"
+            s.clientConnected ->
+                "已连接电脑 · ${s.clientLabel}"
+            running.get() ->
+                "服务已启动（TCP ${BridgeConstants.DEFAULT_TCP_PORT} + 蓝牙 RFCOMM），等待电脑连接"
+            else ->
+                "服务已停止"
+        }
+    }
+
     private fun stopBridge() {
         running.set(false)
-        activeSessionId = sessionSeq.incrementAndGet()
-        micEngine.stop()
+
+        // Close client sockets first so any blocked capture write unblocks immediately
+        val allSessions = synchronized(sessionLock) {
+            val list = sessions.values.toList()
+            sessions.clear()
+            list
+        }
+        for (s in allSessions) {
+            s.closeQuietly()
+            s.thread?.interrupt()
+        }
+
+        synchronized(micLock) {
+            micOwnerSessionId = null
+            micEngine.stop()
+        }
         releaseMediaProjection()
         releaseWakeLock()
-        closeActiveClient()
 
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
@@ -861,20 +1243,23 @@ class BridgeForegroundService : Service() {
         beaconThread?.interrupt()
         serverThread?.interrupt()
         btServerThread?.interrupt()
-        clientThread?.interrupt()
         beaconThread = null
         serverThread = null
         btServerThread = null
-        clientThread = null
 
         BridgeStateStore.update {
             it.copy(
                 serviceRunning = false,
                 clientConnected = false,
                 clientLabel = "",
+                connectedChannels = emptyList(),
+                micTransportLabel = "",
+                playbackTransportLabel = "",
                 isStreaming = false,
+                playbackStreaming = false,
                 bluetoothReady = false,
                 rmsDb = -60f,
+                playbackRmsDb = -60f,
                 statusMessage = if (it.usbExclusiveAudioActive) {
                     "手机声音正通过电脑播音（USB 独占 · 外放已静音）"
                 } else {
@@ -886,40 +1271,38 @@ class BridgeForegroundService : Service() {
         BridgeNotificationHelper.updateOrCancelNotification(this)
     }
 
-    private fun closeActiveClient() {
-        activeClientOut = null
-        val c = activeClientCloseable
-        activeClientCloseable = null
-        try { c?.close() } catch (_: Exception) {}
-    }
-
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PhoneBridge::MicStream").apply {
-                setReferenceCounted(false)
-                acquire(4 * 60 * 60 * 1000L)
+        synchronized(wakeLockLock) {
+            if (wakeLock?.isHeld == true) return
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PhoneBridge::MicStream").apply {
+                    setReferenceCounted(false)
+                    acquire(4 * 60 * 60 * 1000L)
+                }
+            } catch (_: Exception) {
+                // Ignore
             }
-        } catch (_: Exception) {
-            // Ignore
         }
     }
 
     private fun releaseWakeLock() {
-        try {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
+        synchronized(wakeLockLock) {
+            try {
+                if (wakeLock?.isHeld == true) {
+                    wakeLock?.release()
+                }
+            } catch (_: Exception) {
+                // Ignore
             }
-        } catch (_: Exception) {
-            // Ignore
+            wakeLock = null
         }
-        wakeLock = null
     }
 
     private fun releaseWakeLockIfIdle() {
-        val s = BridgeStateStore.current
-        if (!s.isStreaming && !s.playbackStreaming) {
+        val hasOnlineSession = sessions.values.any { !it.closed.get() }
+        val hasActiveAudio = micOwnerSessionId != null || playbackOwnerSessionId != null
+        if (!hasOnlineSession || !hasActiveAudio) {
             releaseWakeLock()
         }
     }
@@ -1001,6 +1384,10 @@ class BridgeForegroundService : Service() {
     }
 
     companion object {
+        private const val TRANSPORT_KEY_USB = "usb"
+        private const val TRANSPORT_KEY_BT = "bt"
+        private const val TRANSPORT_KEY_WIFI_PREFIX = "wifi:"
+
         const val ACTION_START = "com.luckyxrfu.phonebridge.START"
         const val ACTION_STOP = "com.luckyxrfu.phonebridge.STOP"
         const val ACTION_TOGGLE_MUTE = "com.luckyxrfu.phonebridge.TOGGLE_MUTE"

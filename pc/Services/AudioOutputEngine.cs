@@ -184,6 +184,7 @@ public sealed class AudioOutputEngine : IDisposable
             {
                 policy.SetDefaultEndpoint(deviceId, Role.Console);
                 policy.SetDefaultEndpoint(deviceId, Role.Multimedia);
+                policy.SetDefaultEndpoint(deviceId, Role.Communications);
                 return true;
             }
             finally

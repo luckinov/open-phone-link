@@ -45,7 +45,8 @@ public partial class App : System.Windows.Application
     private AudioOutputEngine? _speakerAudio;
     private PcAudioMixerService? _pcMixer;
     private ScrcpyAudioService? _scrcpyAudio;
-    private BridgeClient? _client;
+    private BridgeClient? _micClient;
+    private BridgeClient? _playbackClient;
     private TrayManager? _tray;
     private GlobalHotkeyService? _hotkeys;
     private MainWindow? _mainWindow;
@@ -89,19 +90,21 @@ public partial class App : System.Windows.Application
         _speakerAudio = new AudioOutputEngine();
         _pcMixer = new PcAudioMixerService();
         _scrcpyAudio = new ScrcpyAudioService(_adb, _pcMixer, _settings);
-        _client = new BridgeClient(_adb, _audio, _speakerAudio, _pcMixer, _settings);
+        _micClient = new BridgeClient(_adb, _audio, _speakerAudio, _pcMixer, _settings);
+        _playbackClient = new BridgeClient(_adb, _audio, _speakerAudio, _pcMixer, _settings);
         _tray = new TrayManager();
         _hotkeys = new GlobalHotkeyService();
 
         _adb.Start();
         _lanDiscovery.Start();
 
-        _mainWindow = new MainWindow(_settings, _adb, _lanDiscovery, _audio, _speakerAudio, _scrcpyAudio, _client, _tray);
+        _mainWindow = new MainWindow(_settings, _adb, _lanDiscovery, _audio, _speakerAudio, _scrcpyAudio, _micClient, _playbackClient, _tray);
         MainWindow = _mainWindow;
         _mainWindow.SetHotkeyInfo(
             _hotkeys.SummaryText,
             _hotkeys.QuickMicHotkeyLabel ?? "Ctrl+Alt+Q",
-            _hotkeys.TogglePlaybackHotkeyLabel ?? "Ctrl+Alt+S");
+            _hotkeys.TogglePlaybackHotkeyLabel ?? "Ctrl+Alt+S",
+            _hotkeys.ToggleWindowHotkeyLabel ?? "Ctrl+Alt+P");
         _tray.SetHotkeyLabels(
             _hotkeys.QuickMicHotkeyLabel,
             _hotkeys.ToggleWindowHotkeyLabel,
@@ -226,7 +229,8 @@ public partial class App : System.Windows.Application
 
         _tray?.Dispose();
         _scrcpyAudio?.Dispose();
-        _client?.Dispose();
+        _playbackClient?.Dispose();
+        _micClient?.Dispose();
         _pcMixer?.Dispose();
         _speakerAudio?.Dispose();
         _audio?.Dispose();

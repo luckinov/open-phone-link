@@ -31,6 +31,7 @@ public sealed class SettingsService
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonDefaults.Options);
                 if (loaded is not null)
                 {
+                    var needsSave = false;
                     if (loaded.SettingsSchemaVersion < 2)
                     {
                         // Migrate away from double-NS conflict & overly aggressive 18ms mic buffer
@@ -48,6 +49,52 @@ public sealed class SettingsService
                         }
                         loaded.PhoneBypassEffects = true;
                         loaded.SettingsSchemaVersion = 2;
+                        needsSave = true;
+                    }
+
+                    if (loaded.SettingsSchemaVersion < 3)
+                    {
+                        // Migrate v1.x single TransportMode + PlaybackEngine -> v2.0 independent dual-channel fields
+                        var legacyTransport = (loaded.TransportMode ?? "usb").Trim().ToLowerInvariant();
+                        loaded.MicTransportMode = legacyTransport is "wifi" or "bluetooth" ? legacyTransport : "usb";
+
+                        var legacyEngine = (loaded.PlaybackEngine ?? "scrcpy").Trim().ToLowerInvariant();
+                        loaded.PlaybackTransportMode = legacyTransport switch
+                        {
+                            "bluetooth" => "bluetooth",
+                            "wifi" => "wifi",
+                            _ => legacyEngine == "app" ? "usb_app" : "usb_scrcpy"
+                        };
+
+                        loaded.SettingsSchemaVersion = 3;
+                        needsSave = true;
+                    }
+
+                    // Always sanitize independent channel values
+                    var micNorm = (loaded.MicTransportMode ?? "usb").Trim().ToLowerInvariant();
+                    if (micNorm is not ("usb" or "wifi" or "bluetooth"))
+                    {
+                        loaded.MicTransportMode = "usb";
+                        needsSave = true;
+                    }
+                    else
+                    {
+                        loaded.MicTransportMode = micNorm;
+                    }
+
+                    var pbNorm = (loaded.PlaybackTransportMode ?? "usb_scrcpy").Trim().ToLowerInvariant();
+                    if (pbNorm is not ("usb_scrcpy" or "usb_app" or "wifi" or "bluetooth"))
+                    {
+                        loaded.PlaybackTransportMode = "usb_scrcpy";
+                        needsSave = true;
+                    }
+                    else
+                    {
+                        loaded.PlaybackTransportMode = pbNorm;
+                    }
+
+                    if (needsSave)
+                    {
                         try
                         {
                             File.WriteAllText(_filePath, JsonSerializer.Serialize(loaded, new JsonSerializerOptions(JsonDefaults.Options) { WriteIndented = true }));

@@ -17,6 +17,7 @@ public sealed class BridgeClient : IDisposable
 
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private CancellationTokenSource? _sessionCts;
+    private long _sessionGeneration;
     private IDisposable? _activeTransportHandle;
     private Stream? _writeStream;
 
@@ -27,20 +28,25 @@ public sealed class BridgeClient : IDisposable
     private IReadOnlyList<string> _remoteLanIps = Array.Empty<string>();
     private bool _phoneMuted;
     private double _rttMs;
+    private bool _hasRttSample;
     private double _bitrateKbps;
     private long _framesReceived;
     private string _statusDetail = "就绪";
 
     private bool _micWanted;
     private bool _micStreaming;
+    private volatile bool _ownsMicAudio;
     private bool _playbackWanted;
     private bool _playbackStreaming;
+    private volatile bool _ownsSpeakerAudio;
     private bool _playbackNeedPermission;
     private string _playbackStatus = "未开启（可单独开启，无需打开手机麦克风）";
     private long _playbackFramesReceived;
+    private string _endpointKey = "";
 
     private long _bytesInWindow;
     private DateTime _windowStartUtc = DateTime.UtcNow;
+    private DateTime _lastAudioPacketUtc = DateTime.MinValue;
 
     public event Action<BridgeStats>? StatsUpdated;
     public event Action<string>? LogMessage;
@@ -62,10 +68,41 @@ public sealed class BridgeClient : IDisposable
     public ConnectionState State => _state;
     public bool IsMicWanted => _micWanted;
     public bool IsPlaybackWanted => _playbackWanted;
+    public string TransportMode => _transportMode;
+    public string EndpointKey => _endpointKey;
 
-    public (int FrameMs, int WasapiLatencyMs) ResolveLatencyTuning()
+    public static string BuildEndpointKey(
+        string transportMode,
+        string? wifiHost,
+        int wifiPort,
+        string? bluetoothDeviceId,
+        string? usbSerial = null)
     {
-        var baseTuning = (_settings.Current.LatencyProfile ?? "balanced").ToLowerInvariant() switch
+        var norm = (transportMode ?? "usb").Trim().ToLowerInvariant();
+        if (norm == "bluetooth")
+        {
+            return $"bluetooth:{(bluetoothDeviceId ?? "").Trim().ToLowerInvariant()}";
+        }
+        if (norm == "wifi")
+        {
+            var host = (wifiHost ?? "").Trim().ToLowerInvariant();
+            var port = wifiPort > 0 ? wifiPort : BridgeConstants.DefaultTcpPort;
+            return $"wifi:{host}:{port}";
+        }
+        return $"usb:{(usbSerial ?? "").Trim().ToLowerInvariant()}";
+    }
+
+    public int ResolveEffectiveMicSampleRate()
+    {
+        var sr = _settings.Current.SampleRate > 0 ? _settings.Current.SampleRate : 48000;
+        return string.Equals(_transportMode, "bluetooth", StringComparison.OrdinalIgnoreCase)
+            ? Math.Min(sr, 16000)
+            : sr;
+    }
+
+    public static (int FrameMs, int WasapiLatencyMs) ResolveLatencyTuningForMode(string transportMode, string? latencyProfile)
+    {
+        var baseTuning = (latencyProfile ?? "balanced").ToLowerInvariant() switch
         {
             "ultra" => (10, 15),
             "stable" => (20, 25),
@@ -73,7 +110,7 @@ public sealed class BridgeClient : IDisposable
         };
 
         // Bluetooth RFCOMM benefits from 20ms framing to reduce radio packet overhead
-        if (string.Equals(_transportMode, "bluetooth", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(transportMode, "bluetooth", StringComparison.OrdinalIgnoreCase))
         {
             return (Math.Max(baseTuning.Item1, 20), Math.Max(baseTuning.Item2, 25));
         }
@@ -81,25 +118,32 @@ public sealed class BridgeClient : IDisposable
         return baseTuning;
     }
 
+    public (int FrameMs, int WasapiLatencyMs) ResolveLatencyTuning() =>
+        ResolveLatencyTuningForMode(_transportMode, _settings.Current.LatencyProfile);
+
     /// <summary>
     /// Chooses optimal phone playback audio parameters for the active transport:
     /// - Bluetooth Classic RFCOMM uses 48kHz stereo 4:1 IMA-ADPCM (384 kbps!) + 90ms pre-buffer so it delivers
     ///   full 48kHz HD stereo without saturating Bluetooth or stuttering alongside QC45 headphones.
     /// - WiFi LAN & USB use uncompressed 48kHz stereo raw PCM.
     /// </summary>
-    public (int SampleRate, int Channels, int FrameMs, int WasapiLatencyMs, int PreBufferMs, int TargetBufferMs, string Codec) ResolvePlaybackAudioParams()
+    public static (int SampleRate, int Channels, int FrameMs, int WasapiLatencyMs, int PreBufferMs, int TargetBufferMs, string Codec)
+        ResolvePlaybackAudioParamsForMode(string transportMode, string? latencyProfile)
     {
-        var (frameMs, wasapiMs) = ResolveLatencyTuning();
-        if (string.Equals(_transportMode, "bluetooth", StringComparison.OrdinalIgnoreCase))
+        var (frameMs, wasapiMs) = ResolveLatencyTuningForMode(transportMode, latencyProfile);
+        if (string.Equals(transportMode, "bluetooth", StringComparison.OrdinalIgnoreCase))
         {
             return (48000, 2, 20, Math.Max(wasapiMs, 25), 90, 150, "adpcm");
         }
-        if (string.Equals(_transportMode, "wifi", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(transportMode, "wifi", StringComparison.OrdinalIgnoreCase))
         {
             return (48000, 2, Math.Max(frameMs, 10), Math.Max(wasapiMs, 20), 45, 80, "pcm");
         }
         return (48000, 2, frameMs, wasapiMs, 25, 50, "pcm");
     }
+
+    public (int SampleRate, int Channels, int FrameMs, int WasapiLatencyMs, int PreBufferMs, int TargetBufferMs, string Codec) ResolvePlaybackAudioParams() =>
+        ResolvePlaybackAudioParamsForMode(_transportMode, _settings.Current.LatencyProfile);
 
     public static PcMixMode ParseMixMode(string? mode) => (mode ?? "mix").ToLowerInvariant() switch
     {
@@ -110,8 +154,9 @@ public sealed class BridgeClient : IDisposable
 
     public void ApplyPcMixMode()
     {
+        if (!_ownsSpeakerAudio || !_playbackStreaming) return;
         var mode = ParseMixMode(_settings.Current.SpeakerMixMode);
-        _pcMixer.Apply(_settings.Current.SpeakerDeviceId, mode, active: _playbackStreaming);
+        _pcMixer.Apply(_settings.Current.SpeakerDeviceId, mode, active: true);
     }
 
     public BridgeStats CurrentStats => new(
@@ -120,21 +165,38 @@ public sealed class BridgeClient : IDisposable
         TransportLabel: _transportLabel,
         RemoteDeviceName: _remoteDeviceName,
         RemoteLanIps: _remoteLanIps,
-        SampleRate: _settings.Current.SampleRate,
+        SampleRate: ResolveEffectiveMicSampleRate(),
         AudioSource: _settings.Current.AudioSource,
         PhoneMuted: _phoneMuted,
         RttMs: _rttMs,
         BitrateKbps: _bitrateKbps,
-        BufferMs: _audio.BufferedMs,
+        BufferMs: _ownsMicAudio ? _audio.BufferedMs : 0,
         FramesReceived: Interlocked.Read(ref _framesReceived),
-        FramesTrimmed: _audio.FramesTrimmed,
+        FramesTrimmed: _ownsMicAudio ? _audio.FramesTrimmed : 0,
         StatusDetail: _statusDetail,
         MicStreaming: _micStreaming,
         PlaybackStreaming: _playbackStreaming,
         PlaybackNeedPermission: _playbackNeedPermission,
         PlaybackStatus: _playbackStatus,
         PlaybackFramesReceived: Interlocked.Read(ref _playbackFramesReceived),
-        SpeakerBufferMs: _speakerAudio.BufferedMs);
+        SpeakerBufferMs: _ownsSpeakerAudio ? _speakerAudio.BufferedMs : 0,
+        HasRttSample: _hasRttSample);
+
+    private static string FormatTransportLabel(string transportMode, string? wifiHost, int wifiPort) =>
+        transportMode switch
+        {
+            "bluetooth" => "蓝牙 (RFCOMM)",
+            "wifi" => string.IsNullOrWhiteSpace(wifiHost) ? "局域网" : $"局域网 ({wifiHost}:{wifiPort})",
+            _ => "USB (ADB)"
+        };
+
+    private static string FormatConnectingDetail(string transportMode, string? wifiHost, int wifiPort) =>
+        transportMode switch
+        {
+            "bluetooth" => "正在建立蓝牙 RFCOMM 无线通道…",
+            "wifi" => string.IsNullOrWhiteSpace(wifiHost) ? "正在连接局域网…" : $"正在连接局域网 {wifiHost}:{wifiPort}…",
+            _ => "正在准备 USB ADB 隧道…"
+        };
 
     public void StartSession(
         string transportMode,
@@ -142,20 +204,63 @@ public sealed class BridgeClient : IDisposable
         int wifiPort,
         string? bluetoothDeviceId = null,
         bool startMic = false,
-        bool startPlayback = false)
+        bool startPlayback = false,
+        string? endpointKey = null)
     {
-        StopSession();
+        StopSessionInternal(emitStats: false);
 
+        var normalizedMode = transportMode.ToLowerInvariant();
+        var trimmedHost = wifiHost?.Trim();
+        var effectivePort = wifiPort > 0 ? wifiPort : BridgeConstants.DefaultTcpPort;
+        var sessionGen = Interlocked.Increment(ref _sessionGeneration);
+
+        _endpointKey = string.IsNullOrWhiteSpace(endpointKey)
+            ? BuildEndpointKey(normalizedMode, trimmedHost, effectivePort, bluetoothDeviceId, _adb.Snapshot.ActiveSerial)
+            : endpointKey;
         _micWanted = startMic;
         _playbackWanted = startPlayback;
-        _transportMode = transportMode.ToLowerInvariant();
+        _transportMode = normalizedMode;
+        _state = ConnectionState.Connecting;
+        _transportLabel = FormatTransportLabel(normalizedMode, trimmedHost, effectivePort);
+        _statusDetail = FormatConnectingDetail(normalizedMode, trimmedHost, effectivePort);
+        _remoteDeviceName = null;
+        _remoteLanIps = Array.Empty<string>();
+        _phoneMuted = false;
+        _bitrateKbps = 0;
+        _rttMs = 0;
+        _hasRttSample = false;
+
         _sessionCts = new CancellationTokenSource();
         var ct = _sessionCts.Token;
-        _ = Task.Run(() => SessionLoopAsync(_transportMode, wifiHost, wifiPort, bluetoothDeviceId, ct), ct);
+        EmitStats();
+        _ = Task.Run(() => SessionLoopAsync(normalizedMode, trimmedHost, effectivePort, bluetoothDeviceId, sessionGen, ct), ct);
     }
 
-    public void StopSession()
+    public void StopSession() => StopSessionInternal(emitStats: true);
+
+    private void ReleaseOwnedMicAudio()
     {
+        if (_ownsMicAudio)
+        {
+            _ownsMicAudio = false;
+            _audio.Stop();
+        }
+    }
+
+    private void ReleaseOwnedSpeakerAudio()
+    {
+        if (_ownsSpeakerAudio)
+        {
+            _ownsSpeakerAudio = false;
+            _speakerAudio.Stop();
+            _pcMixer.Restore();
+        }
+    }
+
+    private void StopSessionInternal(bool emitStats)
+    {
+        Interlocked.Increment(ref _sessionGeneration);
+
         var cts = Interlocked.Exchange(ref _sessionCts, null);
         if (cts is not null)
         {
@@ -164,15 +269,18 @@ public sealed class BridgeClient : IDisposable
         }
 
         CloseConnection();
-        _audio.Stop();
-        _speakerAudio.Stop();
-        _pcMixer.Restore();
+        ReleaseOwnedMicAudio();
+        ReleaseOwnedSpeakerAudio();
 
+        _endpointKey = "";
         _state = ConnectionState.Disconnected;
+        _transportLabel = "未连接";
         _remoteDeviceName = null;
+        _remoteLanIps = Array.Empty<string>();
         _phoneMuted = false;
         _bitrateKbps = 0;
         _rttMs = 0;
+        _hasRttSample = false;
         _micWanted = false;
         _micStreaming = false;
         _playbackWanted = false;
@@ -180,7 +288,10 @@ public sealed class BridgeClient : IDisposable
         _playbackNeedPermission = false;
         _playbackStatus = "未开启（可单独开启，无需打开手机麦克风）";
         _statusDetail = "已断开连接";
-        EmitStats();
+        if (emitStats)
+        {
+            EmitStats();
+        }
     }
 
     public async Task SetMicEnabledAsync(bool enabled)
@@ -188,7 +299,7 @@ public sealed class BridgeClient : IDisposable
         _micWanted = enabled;
         if (!enabled)
         {
-            _audio.Stop();
+            ReleaseOwnedMicAudio();
             _micStreaming = false;
             if (_state == ConnectionState.Streaming && !_playbackStreaming)
             {
@@ -224,7 +335,7 @@ public sealed class BridgeClient : IDisposable
 
     private async Task StartMicOnActiveStreamAsync(Stream stream, CancellationToken ct)
     {
-        var sampleRate = _settings.Current.SampleRate;
+        var sampleRate = ResolveEffectiveMicSampleRate();
         var source = _settings.Current.AudioSource;
         var (frameMs, wasapiMs) = ResolveLatencyTuning();
 
@@ -241,6 +352,7 @@ public sealed class BridgeClient : IDisposable
             EmitStats();
             return;
         }
+        _ownsMicAudio = true;
 
         try
         {
@@ -268,8 +380,7 @@ public sealed class BridgeClient : IDisposable
         _playbackWanted = enabled;
         if (!enabled)
         {
-            _speakerAudio.Stop();
-            _pcMixer.Restore();
+            ReleaseOwnedSpeakerAudio();
             _playbackStreaming = false;
             _playbackNeedPermission = false;
             _playbackStatus = "已停止手机声音播放";
@@ -302,7 +413,7 @@ public sealed class BridgeClient : IDisposable
 
     public void ReconfigureSpeakerDevice()
     {
-        if (!_playbackStreaming) return;
+        if (!_playbackStreaming || !_ownsSpeakerAudio) return;
         var (sampleRate, channels, _, wasapiMs, preBufMs, targetBufMs, _) = ResolvePlaybackAudioParams();
         _speakerAudio.ConfigureParameters(_speakerAudio.IsMuted, _speakerAudio.Gain, noiseGateDb: -60f, targetLatencyMs: targetBufMs);
         var (ok, msg) = _speakerAudio.Start(
@@ -342,6 +453,7 @@ public sealed class BridgeClient : IDisposable
             EmitStats();
             return;
         }
+        _ownsSpeakerAudio = true;
 
         var btTag = string.Equals(codec, "adpcm", StringComparison.OrdinalIgnoreCase)
             ? $"蓝牙 48kHz 高清立体声 (384kbps)"
@@ -410,7 +522,7 @@ public sealed class BridgeClient : IDisposable
         }
     }
 
-    public async Task ReconfigureMicAsync()
+    public async Task ReconfigureMicAsync(bool includePlayback = false)
     {
         if (_state is not (ConnectionState.Connected or ConnectionState.Streaming)) return;
         var stream = _writeStream;
@@ -421,7 +533,7 @@ public sealed class BridgeClient : IDisposable
             await StartMicOnActiveStreamAsync(stream, CancellationToken.None).ConfigureAwait(false);
         }
 
-        if (_playbackStreaming || _playbackWanted)
+        if (includePlayback && (_playbackStreaming || _playbackWanted))
         {
             await StartPlaybackOnActiveStreamAsync(stream, CancellationToken.None).ConfigureAwait(false);
         }
@@ -435,25 +547,19 @@ public sealed class BridgeClient : IDisposable
         string? wifiHost,
         int wifiPort,
         string? bluetoothDeviceId,
+        long sessionGen,
         CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        bool IsCurrentSession() => Volatile.Read(ref _sessionGeneration) == sessionGen && !ct.IsCancellationRequested;
+
+        while (IsCurrentSession())
         {
+            IDisposable? localHandle = null;
             try
             {
                 _state = ConnectionState.Connecting;
-                _transportLabel = transportMode switch
-                {
-                    "bluetooth" => "蓝牙 (RFCOMM)",
-                    "wifi" => $"局域网 ({wifiHost}:{wifiPort})",
-                    _ => "USB (ADB)"
-                };
-                _statusDetail = transportMode switch
-                {
-                    "bluetooth" => "正在建立蓝牙 RFCOMM 无线通道…",
-                    "wifi" => $"正在连接局域网 {wifiHost}:{wifiPort}…",
-                    _ => "正在准备 USB ADB 隧道…"
-                };
+                _transportLabel = FormatTransportLabel(transportMode, wifiHost, wifiPort);
+                _statusDetail = FormatConnectingDetail(transportMode, wifiHost, wifiPort);
                 EmitStats();
 
                 Stream readStream;
@@ -463,8 +569,10 @@ public sealed class BridgeClient : IDisposable
                 {
                     if (string.IsNullOrWhiteSpace(bluetoothDeviceId))
                     {
+                        if (!IsCurrentSession()) return;
                         _statusDetail = "请先在下方选择已配对的手机蓝牙设备";
                         _state = ConnectionState.Disconnected;
+                        _transportLabel = "未连接";
                         EmitStats();
                         return;
                     }
@@ -474,9 +582,15 @@ public sealed class BridgeClient : IDisposable
                         ct,
                         onProgress: msg =>
                         {
+                            if (!IsCurrentSession()) return;
                             _statusDetail = msg;
                             EmitStats();
                         }).ConfigureAwait(false);
+                    if (!IsCurrentSession())
+                    {
+                        try { btConn?.Dispose(); } catch { }
+                        return;
+                    }
                     if (btConn is null)
                     {
                         _statusDetail = btErr;
@@ -485,6 +599,7 @@ public sealed class BridgeClient : IDisposable
                         if (!_settings.Current.AutoReconnect)
                         {
                             _state = ConnectionState.Disconnected;
+                            _transportLabel = "未连接";
                             EmitStats();
                             return;
                         }
@@ -492,6 +607,7 @@ public sealed class BridgeClient : IDisposable
                         continue;
                     }
 
+                    localHandle = btConn;
                     _activeTransportHandle = btConn;
                     readStream = btConn.ReadStream;
                     writeStream = btConn.WriteStream;
@@ -505,6 +621,7 @@ public sealed class BridgeClient : IDisposable
                     if (transportMode == "usb")
                     {
                         var (ok, msg) = await _adb.EnsureForwardAsync(BridgeConstants.DefaultTcpPort).ConfigureAwait(false);
+                        if (!IsCurrentSession()) return;
                         if (!ok)
                         {
                             _statusDetail = msg;
@@ -512,6 +629,7 @@ public sealed class BridgeClient : IDisposable
                             if (!_settings.Current.AutoReconnect)
                             {
                                 _state = ConnectionState.Disconnected;
+                                _transportLabel = "未连接";
                                 EmitStats();
                                 return;
                             }
@@ -525,8 +643,10 @@ public sealed class BridgeClient : IDisposable
                     {
                         if (string.IsNullOrWhiteSpace(wifiHost))
                         {
+                            if (!IsCurrentSession()) return;
                             _statusDetail = "请先选择手机或输入手机局域网 IP（或先用 USB 连接自动获取）";
                             _state = ConnectionState.Disconnected;
+                            _transportLabel = "未连接";
                             EmitStats();
                             return;
                         }
@@ -538,7 +658,21 @@ public sealed class BridgeClient : IDisposable
                     connectCts.CancelAfter(4500);
 
                     var tcp = new TcpClient { NoDelay = true };
-                    await tcp.ConnectAsync(targetHost, targetPort, connectCts.Token).ConfigureAwait(false);
+                    try
+                    {
+                        await tcp.ConnectAsync(targetHost, targetPort, connectCts.Token).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        tcp.Dispose();
+                        throw;
+                    }
+
+                    if (!IsCurrentSession())
+                    {
+                        tcp.Dispose();
+                        return;
+                    }
 
                     // Guard against transparent local proxy hijack on non-loopback LAN connections
                     if (transportMode == "wifi" &&
@@ -551,10 +685,12 @@ public sealed class BridgeClient : IDisposable
                         _statusDetail = $"本机代理拦截了 {targetHost}:{targetPort}，请在代理中放行内网或改用 USB / 蓝牙模式";
                         Log(_statusDetail);
                         _state = ConnectionState.Disconnected;
+                        _transportLabel = "未连接";
                         EmitStats();
                         return;
                     }
 
+                    localHandle = tcp;
                     _activeTransportHandle = tcp;
                     var netStream = tcp.GetStream();
                     readStream = netStream;
@@ -562,11 +698,17 @@ public sealed class BridgeClient : IDisposable
                     _writeStream = writeStream;
                 }
 
+                if (!IsCurrentSession()) break;
+
                 _state = ConnectionState.Connected;
                 _statusDetail = "已建立通道，等待手机握手…";
                 Interlocked.Exchange(ref _framesReceived, 0);
                 _bytesInWindow = 0;
+                _bitrateKbps = 0;
+                _rttMs = 0;
+                _hasRttSample = false;
                 _windowStartUtc = DateTime.UtcNow;
+                _lastAudioPacketUtc = DateTime.MinValue;
                 EmitStats();
 
                 // Verify initial HELLO arrives within 6 seconds (prevents hanging on half-open / proxied sockets)
@@ -582,6 +724,7 @@ public sealed class BridgeClient : IDisposable
                     {
                         throw new TimeoutException("通道已连通但等待手机握手超时，请确认手机端「手机互联」服务正在运行");
                     }
+                    if (!IsCurrentSession()) break;
                     if (firstFrame is null)
                     {
                         throw new IOException("连接已建立但手机端立即关闭，请确认手机端已点「启动手机互联」");
@@ -590,17 +733,17 @@ public sealed class BridgeClient : IDisposable
                 }
 
                 // Start only the modules the user actually enabled (Mic and Phone Audio are independent!)
-                if (_micWanted)
+                if (_micWanted && IsCurrentSession())
                 {
                     await StartMicOnActiveStreamAsync(writeStream, ct).ConfigureAwait(false);
                 }
 
-                if (_playbackWanted)
+                if (_playbackWanted && IsCurrentSession())
                 {
                     await StartPlaybackOnActiveStreamAsync(writeStream, ct).ConfigureAwait(false);
                 }
 
-                if (!_micWanted && !_playbackWanted)
+                if (!_micWanted && !_playbackWanted && IsCurrentSession())
                 {
                     _statusDetail = "已连接手机 · 请按需开启「麦克风」或「手机声音播放」";
                     EmitStats();
@@ -611,10 +754,10 @@ public sealed class BridgeClient : IDisposable
                 var hbTask = Task.Run(() => HeartbeatLoopAsync(writeStream, hbCts.Token), hbCts.Token);
 
                 // Main read loop
-                while (!ct.IsCancellationRequested)
+                while (IsCurrentSession())
                 {
                     var frame = await BridgeFrameCodec.ReadFrameAsync(readStream, ct).ConfigureAwait(false);
-                    if (frame is null)
+                    if (frame is null || !IsCurrentSession())
                     {
                         break;
                     }
@@ -630,29 +773,38 @@ public sealed class BridgeClient : IDisposable
             }
             catch (OperationCanceledException)
             {
+                if (!IsCurrentSession()) break;
                 _statusDetail = "连接超时，请确认手机端服务已启动";
                 Log(_statusDetail);
             }
             catch (Exception ex)
             {
+                if (!IsCurrentSession()) break;
                 _statusDetail = $"连接中断：{ex.Message}";
                 Log(_statusDetail);
             }
             finally
             {
-                CloseConnection();
-                _audio.Stop();
-                _speakerAudio.Stop();
-                _pcMixer.Restore();
-                _micStreaming = false;
-                _playbackStreaming = false;
+                if (Volatile.Read(ref _sessionGeneration) == sessionGen)
+                {
+                    CloseConnection();
+                    ReleaseOwnedMicAudio();
+                    ReleaseOwnedSpeakerAudio();
+                    _micStreaming = false;
+                    _playbackStreaming = false;
+                }
+                else
+                {
+                    try { localHandle?.Dispose(); } catch { }
+                }
             }
 
-            if (ct.IsCancellationRequested) break;
+            if (!IsCurrentSession()) break;
 
             if (!_settings.Current.AutoReconnect)
             {
                 _state = ConnectionState.Disconnected;
+                _transportLabel = "未连接";
                 EmitStats();
                 break;
             }
@@ -700,7 +852,24 @@ public sealed class BridgeClient : IDisposable
                 if (ctrl.Module == "core" && ctrl.Event == "pong" && ctrl.ClientTs.HasValue)
                 {
                     var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    _rttMs = Math.Max(0, nowMs - ctrl.ClientTs.Value);
+                    var sample = Math.Max(0, nowMs - ctrl.ClientTs.Value);
+                    if (!_hasRttSample)
+                    {
+                        _rttMs = sample;
+                        _hasRttSample = true;
+                    }
+                    else
+                    {
+                        // Smooth RTT with light EMA so live latency stays responsive without jitter spikes
+                        _rttMs = (_rttMs * 0.35) + (sample * 0.65);
+                    }
+
+                    if (_lastAudioPacketUtc != DateTime.MinValue &&
+                        (DateTime.UtcNow - _lastAudioPacketUtc).TotalSeconds > 2.2)
+                    {
+                        _bitrateKbps = 0;
+                    }
+
                     EmitStats();
                 }
                 else if (ctrl.Module == "mic")
@@ -744,8 +913,7 @@ public sealed class BridgeClient : IDisposable
                     else if (ctrl.Event == "stopped")
                     {
                         _playbackStreaming = false;
-                        _speakerAudio.Stop();
-                        _pcMixer.Restore();
+                        ReleaseOwnedSpeakerAudio();
                         if (!_micStreaming && _state == ConnectionState.Streaming)
                         {
                             _state = ConnectionState.Connected;
@@ -800,6 +968,7 @@ public sealed class BridgeClient : IDisposable
                 }
 
                 var pbCount = Interlocked.Increment(ref _playbackFramesReceived);
+                var updatedBitrate = RecordIncomingAudioBytes(frame.Payload.Length - 4);
                 if (!_playbackStreaming)
                 {
                     _playbackStreaming = true;
@@ -809,7 +978,7 @@ public sealed class BridgeClient : IDisposable
                         : "手机声播放中 · 48kHz 立体声";
                     EmitStats();
                 }
-                else if (pbCount == 1)
+                else if (pbCount == 1 || updatedBitrate)
                 {
                     EmitStats();
                 }
@@ -827,20 +996,11 @@ public sealed class BridgeClient : IDisposable
                 if (_state != ConnectionState.Streaming)
                 {
                     _state = ConnectionState.Streaming;
-                    _statusDetail = $"麦克风传输中 · {_settings.Current.SampleRate}Hz";
+                    _statusDetail = $"麦克风传输中 · {ResolveEffectiveMicSampleRate()}Hz";
                 }
 
-                _bytesInWindow += pcmLen;
-                var now = DateTime.UtcNow;
-                var elapsed = (now - _windowStartUtc).TotalSeconds;
-                if (elapsed >= 1.0)
-                {
-                    _bitrateKbps = (_bytesInWindow * 8.0 / 1000.0) / elapsed;
-                    _bytesInWindow = 0;
-                    _windowStartUtc = now;
-                    EmitStats();
-                }
-                else if (count == 1)
+                var updatedBitrate = RecordIncomingAudioBytes(pcmLen);
+                if (updatedBitrate || count == 1)
                 {
                     EmitStats();
                 }
@@ -849,11 +1009,37 @@ public sealed class BridgeClient : IDisposable
         }
     }
 
+    private bool RecordIncomingAudioBytes(int byteCount)
+    {
+        var now = DateTime.UtcNow;
+        _lastAudioPacketUtc = now;
+        _bytesInWindow += byteCount;
+        var elapsed = (now - _windowStartUtc).TotalSeconds;
+        if (elapsed >= 1.0)
+        {
+            _bitrateKbps = (_bytesInWindow * 8.0 / 1000.0) / elapsed;
+            _bytesInWindow = 0;
+            _windowStartUtc = now;
+            return true;
+        }
+        return false;
+    }
+
     private async Task HeartbeatLoopAsync(Stream stream, CancellationToken ct)
     {
+        // Send the first ping immediately after handshake so RTT appears right away (no 2s blind wait)
+        var firstPing = true;
         while (!ct.IsCancellationRequested)
         {
-            await Task.Delay(2000, ct).ConfigureAwait(false);
+            if (firstPing)
+            {
+                firstPing = false;
+            }
+            else
+            {
+                await Task.Delay(2000, ct).ConfigureAwait(false);
+            }
+
             var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             await SendControlAsync(stream, new ControlMessage(
                 Module: "core",
