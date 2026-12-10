@@ -1,0 +1,27 @@
+# PC (.NET / Visual Studio)
+pc/bin/
+pc/obj/
+pc/publish/
+pc/release/
+pc/.vs/
+pc/*.user
+pc/tools/scrcpy/
+pc/tools/vbcable/
+
+# Android (Gradle / Android Studio)
+android/.gradle/
+android/build/
+android/app/build/
+android/.cxx/
+android/captures/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+*.iml
+
+# Release artifacts, local publish script & OS files
+release/
+publish-github.ps1
+.DS_Store
+Thumbs.db
