@@ -40,12 +40,18 @@ public partial class MainWindow : FluentWindow
     private List<BluetoothDeviceItem> _bluetoothDevices = new();
     private DateTime _lastBluetoothRefreshUtc = DateTime.MinValue;
     private BluetoothLinkPreview? _btLinkPreview;
+    private BluetoothProbeResult? _btProbeResult;
     private bool _btPreviewBusy;
+    private bool _btProbingNow;
+    private bool _btKeepConnected;
+    private CancellationTokenSource? _btProbeCts;
+    private int _connectingTickCounter;
     private bool _assistingBtPair;
     private bool _defaultSpeakerIsVirtual;
     private bool _hasReadyVbCable;
     private bool _installingVbCable;
     private CancellationTokenSource? _vbCableInstallCts;
+    private UpdateCheckResult? _latestUpdateResult;
 
     private string _quickMicKeyLabel = "Ctrl+Alt+Q";
     private string _playbackKeyLabel = "Ctrl+Alt+S";
@@ -86,7 +92,21 @@ public partial class MainWindow : FluentWindow
         _playbackClient.StatsUpdated += _ => Dispatcher.BeginInvoke(RefreshAllStatusUi);
         _playbackClient.LogMessage += msg => Dispatcher.BeginInvoke(() => SetFooterLog(msg));
 
-        _scrcpyAudio.StateChanged += (_, _) => Dispatcher.BeginInvoke(RefreshAllStatusUi);
+        _scrcpyAudio.StateChanged += (running, statusText) =>
+        {
+            if (!running)
+            {
+                // If USB was unplugged, ADB broadcast cannot reach the phone — also notify over any live wireless channel!
+                foreach (var c in AllClients)
+                {
+                    if (c.State is ConnectionState.Connected or ConnectionState.Streaming)
+                    {
+                        _ = c.SendClearUsbExclusiveAsync();
+                    }
+                }
+            }
+            Dispatcher.BeginInvoke(RefreshAllStatusUi);
+        };
         _scrcpyAudio.LogMessage += msg => Dispatcher.BeginInvoke(() => SetFooterLog(msg));
 
         LoadSettingsIntoUi();
@@ -111,7 +131,62 @@ public partial class MainWindow : FluentWindow
             }
         };
         _btPreviewTimer.Start();
+        CheckUpdateButton.Content = $"检查更新 (v{UpdateCheckService.CurrentVersion})";
+        _ = CheckForUpdatesSilentlyAsync();
     }
+
+    private async Task CheckForUpdatesSilentlyAsync()
+    {
+        try
+        {
+            await Task.Delay(3500).ConfigureAwait(false);
+            var res = await UpdateCheckService.CheckForUpdatesAsync().ConfigureAwait(false);
+            if (!res.Success) return;
+
+            _latestUpdateResult = res;
+            if (res.HasUpdate)
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    UpdateAvailableButton.Content = $"更新 v{res.LatestVersion}";
+                    UpdateAvailableButton.Visibility = Visibility.Visible;
+                    CheckUpdateButton.Content = $"发现新版本 v{res.LatestVersion}（点击升级）";
+                    CheckUpdateButton.Appearance = ControlAppearance.Primary;
+                    SetFooterLog($"发现新版本 v{res.LatestVersion}（当前 v{res.CurrentVersion}），点击右上角「更新」可一键升级。");
+                });
+            }
+        }
+        catch
+        {
+            // Silent check never interrupts user when offline
+        }
+    }
+
+    public void OpenUpdateDialog()
+    {
+        var initial = _latestUpdateResult is { Success: true, HasUpdate: true } ? _latestUpdateResult : null;
+        var dlg = new UpdateDialog(initial) { Owner = this };
+        dlg.ShowDialog();
+        if (dlg.LatestResult is { Success: true } updated)
+        {
+            _latestUpdateResult = updated;
+            if (updated.HasUpdate)
+            {
+                UpdateAvailableButton.Content = $"更新 v{updated.LatestVersion}";
+                UpdateAvailableButton.Visibility = Visibility.Visible;
+                CheckUpdateButton.Content = $"发现新版本 v{updated.LatestVersion}（点击升级）";
+                CheckUpdateButton.Appearance = ControlAppearance.Primary;
+            }
+            else
+            {
+                UpdateAvailableButton.Visibility = Visibility.Collapsed;
+                CheckUpdateButton.Content = $"检查更新 (v{updated.CurrentVersion})";
+                CheckUpdateButton.Appearance = ControlAppearance.Secondary;
+            }
+        }
+    }
+
+    private void CheckUpdateButton_Click(object sender, RoutedEventArgs e) => OpenUpdateDialog();
 
     public void AllowClose() => _allowClose = true;
 
@@ -502,6 +577,7 @@ public partial class MainWindow : FluentWindow
         }
 
         var slot = PickSlotForMic();
+        var btName = (BluetoothDeviceCombo.SelectedItem as BluetoothDeviceItem)?.Name;
         slot.StartSession(
             target.RawMode,
             target.Host,
@@ -509,7 +585,8 @@ public partial class MainWindow : FluentWindow
             bluetoothDeviceId: target.BtId,
             startMic: true,
             startPlayback: false,
-            endpointKey: target.EndpointKey);
+            endpointKey: target.EndpointKey,
+            bluetoothDeviceName: btName);
         RefreshAllStatusUi();
         return (true, $"正在通过「{FormatTransportShort(target.RawMode)}」开启手机麦…");
     }
@@ -520,7 +597,8 @@ public partial class MainWindow : FluentWindow
         if (owner is null) return;
 
         await owner.SetMicEnabledAsync(false);
-        if (!owner.IsPlaybackWanted && !owner.CurrentStats.PlaybackStreaming)
+        var keepBtStandby = _btKeepConnected && string.Equals(owner.TransportMode, "bluetooth", StringComparison.OrdinalIgnoreCase);
+        if (!owner.IsPlaybackWanted && !owner.CurrentStats.PlaybackStreaming && !keepBtStandby)
         {
             owner.StopSession();
         }
@@ -588,6 +666,7 @@ public partial class MainWindow : FluentWindow
         }
 
         var slot = PickSlotForPlayback();
+        var btName = (BluetoothDeviceCombo.SelectedItem as BluetoothDeviceItem)?.Name;
         slot.StartSession(
             target.RawMode,
             target.Host,
@@ -595,7 +674,8 @@ public partial class MainWindow : FluentWindow
             bluetoothDeviceId: target.BtId,
             startMic: false,
             startPlayback: true,
-            endpointKey: target.EndpointKey);
+            endpointKey: target.EndpointKey,
+            bluetoothDeviceName: btName);
         RefreshAllStatusUi();
         return (true, $"正在通过「{FormatPlaybackModeShort(pbMode)}」开启手机声…");
     }
@@ -611,7 +691,8 @@ public partial class MainWindow : FluentWindow
         if (owner is not null)
         {
             await owner.SetPlaybackEnabledAsync(false);
-            if (!owner.IsMicWanted && !owner.CurrentStats.MicStreaming)
+            var keepBtStandby = _btKeepConnected && string.Equals(owner.TransportMode, "bluetooth", StringComparison.OrdinalIgnoreCase);
+            if (!owner.IsMicWanted && !owner.CurrentStats.MicStreaming && !keepBtStandby)
             {
                 owner.StopSession();
             }
@@ -977,11 +1058,23 @@ public partial class MainWindow : FluentWindow
         await SwitchPlaybackChannelAsync("usb_scrcpy");
     }
 
-    private async void BtUseMicButton_Click(object sender, RoutedEventArgs e) =>
+    private async void BtUseMicButton_Click(object sender, RoutedEventArgs e)
+    {
         await SwitchMicChannelAsync("bluetooth");
+        if (FindActiveClientByTransport("bluetooth") is null)
+        {
+            _ = ProbeSelectedBluetoothDeviceAsync(userInitiated: false);
+        }
+    }
 
-    private async void BtUsePlaybackButton_Click(object sender, RoutedEventArgs e) =>
+    private async void BtUsePlaybackButton_Click(object sender, RoutedEventArgs e)
+    {
         await SwitchPlaybackChannelAsync("bluetooth");
+        if (FindActiveClientByTransport("bluetooth") is null)
+        {
+            _ = ProbeSelectedBluetoothDeviceAsync(userInitiated: false);
+        }
+    }
 
     private async void WifiUseMicButton_Click(object sender, RoutedEventArgs e) =>
         await SwitchMicChannelAsync("wifi");
@@ -1218,7 +1311,7 @@ public partial class MainWindow : FluentWindow
 
     private async Task RefreshBluetoothPreviewAsync()
     {
-        if (_btPreviewBusy) return;
+        if (_btPreviewBusy || _btProbingNow || FindActiveClientByTransport("bluetooth") is not null) return;
         _btPreviewBusy = true;
         try
         {
@@ -1236,6 +1329,128 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    private async Task ProbeSelectedBluetoothDeviceAsync(bool userInitiated)
+    {
+        if (FindActiveClientByTransport("bluetooth") is not null) return;
+
+        var selected = BluetoothDeviceCombo.SelectedItem as BluetoothDeviceItem;
+        var btId = selected?.DeviceId ?? _settings.Current.BluetoothDeviceId;
+        var btName = selected?.Name ?? _btLinkPreview?.DeviceName ?? "蓝牙手机";
+        if (string.IsNullOrWhiteSpace(btId))
+        {
+            if (userInitiated)
+            {
+                SetFooterLog("请先配对并选择一台蓝牙手机后再检测。");
+            }
+            return;
+        }
+
+        try { _btProbeCts?.Cancel(); } catch { }
+        try { _btProbeCts?.Dispose(); } catch { }
+        var cts = new CancellationTokenSource();
+        _btProbeCts = cts;
+
+        _btProbingNow = true;
+        BtProbeNowButton.IsEnabled = false;
+        RefreshAllStatusUi();
+        if (userInitiated)
+        {
+            SetFooterLog($"正在扫描「{btName}」实时蓝牙通道（刷新 SDP）…");
+        }
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+            timeoutCts.CancelAfter(6000);
+            var res = await BluetoothService.ProbeDeviceReadinessAsync(btId, btName, timeoutCts.Token);
+            if (cts.IsCancellationRequested) return;
+
+            _btProbeResult = res;
+            if (userInitiated || !res.ServiceOnline)
+            {
+                SetFooterLog(res.Message);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer probe or active session
+        }
+        catch (Exception ex)
+        {
+            if (userInitiated)
+            {
+                SetFooterLog($"蓝牙服务检测失败：{ex.Message}");
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_btProbeCts, cts))
+            {
+                _btProbingNow = false;
+                BtProbeNowButton.IsEnabled = true;
+                RefreshAllStatusUi();
+            }
+        }
+    }
+
+    private async void BtProbeNowButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ProbeSelectedBluetoothDeviceAsync(userInitiated: true);
+    }
+
+    private void BtConnectToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        var existingBt = FindActiveClientByTransport("bluetooth");
+        if (existingBt is not null)
+        {
+            var wasConnecting = existingBt.State == ConnectionState.Connecting;
+            _btKeepConnected = false;
+            existingBt.StopSession();
+            SetFooterLog(wasConnecting ? "已取消蓝牙连接。" : "已主动断开蓝牙连接。");
+            RefreshAllStatusUi();
+            return;
+        }
+
+        var selectedBt = BluetoothDeviceCombo.SelectedItem as BluetoothDeviceItem;
+        var btId = selectedBt?.DeviceId ?? _settings.Current.BluetoothDeviceId ?? "";
+        var btName = selectedBt?.Name ?? _btLinkPreview?.DeviceName ?? "蓝牙手机";
+        if (string.IsNullOrWhiteSpace(btId))
+        {
+            NavigateToTab(1, DeviceCardBt);
+            ExpandAdvancedOptionsForChannel("bluetooth");
+            SetFooterLog("请先配对并选择一台蓝牙手机后再点击「连接蓝牙」。");
+            return;
+        }
+
+        var idleSlot = AllClients.FirstOrDefault(c => c.State == ConnectionState.Disconnected);
+        if (idleSlot is null)
+        {
+            SetFooterLog("当前已有两条独立非蓝牙音频通道运行中，请先停止其中一路后再主动连接蓝牙。");
+            return;
+        }
+
+        try { _btProbeCts?.Cancel(); } catch { }
+        _btProbingNow = false;
+        BtProbeNowButton.IsEnabled = true;
+
+        _btKeepConnected = true;
+        _settings.Current.BluetoothDeviceId = btId;
+        _settings.Save();
+
+        var endpointKey = BridgeClient.BuildEndpointKey("bluetooth", "", 0, btId);
+        idleSlot.StartSession(
+            "bluetooth",
+            "",
+            0,
+            bluetoothDeviceId: btId,
+            startMic: false,
+            startPlayback: false,
+            endpointKey: endpointKey,
+            bluetoothDeviceName: btName);
+        SetFooterLog($"正在主动连接蓝牙手机「{btName}」…");
+        RefreshAllStatusUi();
+    }
+
     private void BluetoothDeviceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_initializing) return;
@@ -1243,8 +1458,16 @@ public partial class MainWindow : FluentWindow
         {
             _settings.Current.BluetoothDeviceId = item.DeviceId;
             _settings.Save();
-            SetFooterLog($"已将蓝牙目标设为「{item.Name}」（仅更新目标预览，不中断当前音频）");
+            _btProbeResult = null;
+            var standbyBt = FindActiveClientByTransport("bluetooth");
+            if (standbyBt is not null && !standbyBt.IsMicWanted && !standbyBt.IsPlaybackWanted)
+            {
+                _btKeepConnected = false;
+                standbyBt.StopSession();
+            }
+            SetFooterLog($"已将蓝牙目标设为「{item.Name}」，正在核验手机互联蓝牙服务…");
             _ = RefreshBluetoothPreviewAsync();
+            _ = ProbeSelectedBluetoothDeviceAsync(userInitiated: false);
             RefreshAllStatusUi();
         }
     }
@@ -1441,6 +1664,7 @@ public partial class MainWindow : FluentWindow
 
     private void DisconnectAllButton_Click(object sender, RoutedEventArgs e)
     {
+        _btKeepConnected = false;
         _scrcpyAudio.Stop();
         _micClient.StopSession();
         _playbackClient.StopSession();
@@ -2186,8 +2410,9 @@ public partial class MainWindow : FluentWindow
             var micShort = FormatTransportShort(micTransportActive);
             if (!micStreaming && micOwner!.State == ConnectionState.Connecting)
             {
+                var elapsed = FormatConnectingElapsed(micOwner.CurrentStats);
                 StatusDot.Fill = new SolidColorBrush(amber);
-                topSummary = $"连接手机麦 ({micShort})…";
+                topSummary = $"连接手机麦 ({micShort}{elapsed})…";
             }
             else if (effectiveMicMuted)
             {
@@ -2205,8 +2430,9 @@ public partial class MainWindow : FluentWindow
             var pbShort = FormatPlaybackModeShort(pbTransportActive);
             if (!pbStreaming && pbOwner?.State == ConnectionState.Connecting)
             {
+                var elapsed = FormatConnectingElapsed(pbOwner.CurrentStats);
                 StatusDot.Fill = new SolidColorBrush(amber);
-                topSummary = $"连接手机声 ({pbShort})…";
+                topSummary = $"连接手机声 ({pbShort}{elapsed})…";
             }
             else
             {
@@ -2216,8 +2442,19 @@ public partial class MainWindow : FluentWindow
         }
         else if (anyConnecting)
         {
+            var connectingClient = AllClients.First(c => c.State == ConnectionState.Connecting);
+            var elapsed = FormatConnectingElapsed(connectingClient.CurrentStats);
             StatusDot.Fill = new SolidColorBrush(amber);
-            topSummary = "连接中…";
+            topSummary = $"连接{FormatTransportShort(connectingClient.TransportMode)}中{elapsed}…";
+        }
+        else if (AllClients.FirstOrDefault(c => c.State == ConnectionState.Connected) is BridgeClient standbyClient)
+        {
+            var ss = standbyClient.CurrentStats;
+            var devName = !string.IsNullOrWhiteSpace(ss.RemoteDeviceName)
+                ? ss.RemoteDeviceName
+                : FormatTransportShort(standbyClient.TransportMode);
+            StatusDot.Fill = new SolidColorBrush(green);
+            topSummary = $"{FormatTransportShort(standbyClient.TransportMode)}已连接 · {devName}";
         }
         else
         {
@@ -2238,9 +2475,13 @@ public partial class MainWindow : FluentWindow
 
             var ms = micOwner!.CurrentStats;
             var tLabel = FormatTransportShort(ms.TransportMode);
-            if (ms.State == ConnectionState.Connecting)
+            var isMicConnecting = ms.State == ConnectionState.Connecting;
+            MicConnectingBar.Visibility = isMicConnecting ? Visibility.Visible : Visibility.Collapsed;
+
+            if (isMicConnecting)
             {
-                StylePill(MicLinkPill, MicLinkPillText, $"● {tLabel} 连接中", amber);
+                var elapsed = FormatConnectingElapsed(ms);
+                StylePill(MicLinkPill, MicLinkPillText, $"● {tLabel} 连接中{elapsed}", amber);
             }
             else if (effectiveMicMuted)
             {
@@ -2252,10 +2493,18 @@ public partial class MainWindow : FluentWindow
                 StylePill(MicLinkPill, MicLinkPillText, $"● {tLabel} · {qText}", qCol);
             }
 
-            var devPrefix = string.IsNullOrWhiteSpace(ms.RemoteDeviceName) ? "" : $"{ms.RemoteDeviceName} · ";
+            var devPrefix = string.IsNullOrWhiteSpace(ms.RemoteDeviceName) || isMicConnecting ? "" : $"{ms.RemoteDeviceName} · ";
             var muteTag = ms.PhoneMuted ? " [手机端静音]" : "";
             var frameTag = ms.MicStreaming ? $" · 缓冲 {ms.BufferMs:F0}ms · 帧 {ms.FramesReceived}" : "";
             MicDetailText.Text = $"{devPrefix}{ms.StatusDetail}{frameTag}{muteTag}";
+            if (isMicConnecting && !string.IsNullOrWhiteSpace(ms.LastError))
+            {
+                MicDetailText.Foreground = new SolidColorBrush(amber);
+            }
+            else
+            {
+                MicDetailText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            }
         }
         else
         {
@@ -2263,6 +2512,8 @@ public partial class MainWindow : FluentWindow
             ToggleMicButton.Appearance = ControlAppearance.Primary;
             ToggleMicButton.Icon = new SymbolIcon(SymbolRegular.Mic20);
             StylePill(MicLinkPill, MicLinkPillText, "● 待命", slate);
+            MicConnectingBar.Visibility = Visibility.Collapsed;
+            MicDetailText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             MicDetailText.Text = $"当前选择：{FormatTransportShort(SelectedMicTransportMode)} · 点「开启手机麦」或按 {_quickMicKeyLabel}";
         }
         UpdateMicParamSummary();
@@ -2274,6 +2525,8 @@ public partial class MainWindow : FluentWindow
             TogglePlaybackButton.Appearance = ControlAppearance.Danger;
             TogglePlaybackButton.Icon = new SymbolIcon(SymbolRegular.Stop20);
             StylePill(PlaybackLinkPill, PlaybackLinkPillText, "● USB 独占", green);
+            PlaybackConnectingBar.Visibility = Visibility.Collapsed;
+            PlaybackStatusText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             PlaybackStatusText.Text = _scrcpyAudio.StatusText;
             PlaybackPermissionBanner.Visibility = Visibility.Collapsed;
         }
@@ -2285,9 +2538,13 @@ public partial class MainWindow : FluentWindow
             TogglePlaybackButton.Icon = new SymbolIcon(SymbolRegular.Stop20);
 
             var tLabel = FormatTransportShort(ps.TransportMode);
-            if (ps.State == ConnectionState.Connecting)
+            var isPbConnecting = ps.State == ConnectionState.Connecting;
+            PlaybackConnectingBar.Visibility = isPbConnecting ? Visibility.Visible : Visibility.Collapsed;
+
+            if (isPbConnecting)
             {
-                StylePill(PlaybackLinkPill, PlaybackLinkPillText, $"● {tLabel} 连接中", amber);
+                var elapsed = FormatConnectingElapsed(ps);
+                StylePill(PlaybackLinkPill, PlaybackLinkPillText, $"● {tLabel} 连接中{elapsed}", amber);
             }
             else
             {
@@ -2297,7 +2554,15 @@ public partial class MainWindow : FluentWindow
 
             PlaybackStatusText.Text = ps.PlaybackStreaming
                 ? $"{ps.PlaybackStatus} · 缓冲 {ps.SpeakerBufferMs:F0} ms"
-                : ps.PlaybackStatus;
+                : (isPbConnecting ? ps.StatusDetail : ps.PlaybackStatus);
+            if (isPbConnecting && !string.IsNullOrWhiteSpace(ps.LastError))
+            {
+                PlaybackStatusText.Foreground = new SolidColorBrush(amber);
+            }
+            else
+            {
+                PlaybackStatusText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            }
             PlaybackPermissionBanner.Visibility = ps.PlaybackNeedPermission ? Visibility.Visible : Visibility.Collapsed;
         }
         else
@@ -2306,7 +2571,9 @@ public partial class MainWindow : FluentWindow
             TogglePlaybackButton.Appearance = ControlAppearance.Primary;
             TogglePlaybackButton.Icon = new SymbolIcon(SymbolRegular.Play20);
             StylePill(PlaybackLinkPill, PlaybackLinkPillText, "● 待命", slate);
+            PlaybackConnectingBar.Visibility = Visibility.Collapsed;
             PlaybackPermissionBanner.Visibility = Visibility.Collapsed;
+            PlaybackStatusText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
 
             PlaybackStatusText.Text = SelectedPlaybackTransportMode switch
             {
@@ -2489,25 +2756,68 @@ public partial class MainWindow : FluentWindow
             StylePill(UsbStatusPill, UsbStatusPillText, "未插线", slate);
         }
 
-        // Card 2 Status Pill: Bluetooth
+        // Card 2 Status Pill & Live Progress Strip: Bluetooth
+        var btProbeMatchesSelected = selectedBt is not null
+            && _btProbeResult is not null
+            && string.Equals(_btProbeResult.DeviceId, selectedBt.DeviceId, StringComparison.OrdinalIgnoreCase);
+
         if (btClient is not null)
         {
             var bs = btClient.CurrentStats;
             var dev = bs.RemoteDeviceName ?? btDeviceName ?? "蓝牙手机";
             if (bs.State == ConnectionState.Connecting)
             {
-                StylePill(BtPreviewPill, BtPreviewPillText, $"● 连接中 · {dev}", amber);
+                var elapsed = FormatConnectingElapsed(bs);
+                StylePill(BtPreviewPill, BtPreviewPillText, $"● 连接中{elapsed}", amber);
+                BtCardProgressBar.Visibility = Visibility.Visible;
+                BtCardLiveStatusText.Text = bs.StatusDetail;
+                if (!string.IsNullOrWhiteSpace(bs.LastError))
+                {
+                    BtCardLiveStatusText.Foreground = new SolidColorBrush(amber);
+                }
+                else
+                {
+                    BtCardLiveStatusText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+                }
             }
             else
             {
                 var rttSuffix = bs.HasRttSample ? $" · {bs.RttMs:F0}ms" : "";
                 StylePill(BtPreviewPill, BtPreviewPillText, $"● 已连接 · {dev}{rttSuffix}", green);
+                BtCardProgressBar.Visibility = Visibility.Collapsed;
+                BtCardLiveStatusText.Foreground = new SolidColorBrush(green);
+                BtCardLiveStatusText.Text = $"✓ 已连接「{dev}」{(bs.HasRttSample ? $" · 延迟 {bs.RttMs:F0}ms" : " · 蓝牙通道活跃")}";
             }
+        }
+        else if (_btProbingNow)
+        {
+            StylePill(BtPreviewPill, BtPreviewPillText, "● 检测服务中…", amber);
+            BtCardProgressBar.Visibility = Visibility.Visible;
+            BtCardLiveStatusText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            BtCardLiveStatusText.Text = $"正在扫描「{btDeviceName ?? "所选手机"}」实时蓝牙通道（刷新 SDP）…";
         }
         else if (selectedBt is not null)
         {
+            BtCardProgressBar.Visibility = Visibility.Collapsed;
             var preview = _btLinkPreview;
-            if (preview is not null && string.Equals(preview.DeviceId, selectedBt.DeviceId, StringComparison.OrdinalIgnoreCase))
+            if (btProbeMatchesSelected)
+            {
+                var pr = _btProbeResult!;
+                if (pr.ServiceOnline)
+                {
+                    var chTag = pr.Channel > 0 ? $" #{pr.Channel}" : "";
+                    StylePill(BtPreviewPill, BtPreviewPillText, $"● 服务在线{chTag}", green);
+                    BtCardLiveStatusText.Foreground = new SolidColorBrush(green);
+                    BtCardLiveStatusText.Text = pr.Message;
+                }
+                else
+                {
+                    StylePill(BtPreviewPill, BtPreviewPillText, pr.DeviceReachable ? "● 手机未启服务" : "● 蓝牙未连通", amber);
+                    BtCardLiveStatusText.Foreground = new SolidColorBrush(amber);
+                    BtCardLiveStatusText.Text = pr.Message;
+                }
+            }
+            else if (preview is not null && string.Equals(preview.DeviceId, selectedBt.DeviceId, StringComparison.OrdinalIgnoreCase))
             {
                 if (preview.IsConnected)
                 {
@@ -2521,15 +2831,54 @@ public partial class MainWindow : FluentWindow
                 {
                     StylePill(BtPreviewPill, BtPreviewPillText, "未配对", amber);
                 }
+                BtCardLiveStatusText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorTertiaryBrush");
+                BtCardLiveStatusText.Text = $"已选中「{selectedBt.Name}」· 点右侧刷新键可立即核验手机蓝牙服务";
             }
             else
             {
                 StylePill(BtPreviewPill, BtPreviewPillText, "已配对 · 待命", slate);
+                BtCardLiveStatusText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorTertiaryBrush");
+                BtCardLiveStatusText.Text = $"已选中「{selectedBt.Name}」· 点右侧刷新键可立即核验手机蓝牙服务";
             }
         }
         else
         {
             StylePill(BtPreviewPill, BtPreviewPillText, "未配对", slate);
+            BtCardProgressBar.Visibility = Visibility.Collapsed;
+            BtCardLiveStatusText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextFillColorTertiaryBrush");
+            BtCardLiveStatusText.Text = "暂无已配对手机，点「配对手机」扫描附近手机";
+        }
+
+        // Active Bluetooth Connect / Cancel / Disconnect button state
+        if (btClient is not null)
+        {
+            BtConnectToggleButton.IsEnabled = true;
+            if (btClient.State == ConnectionState.Connecting)
+            {
+                BtConnectToggleButton.Appearance = ControlAppearance.Danger;
+                BtConnectToggleButton.Icon = new SymbolIcon(SymbolRegular.Dismiss16);
+                BtConnectToggleButton.Content = "取消连接";
+            }
+            else
+            {
+                BtConnectToggleButton.Appearance = ControlAppearance.Secondary;
+                BtConnectToggleButton.Icon = new SymbolIcon(SymbolRegular.PlugDisconnected16);
+                BtConnectToggleButton.Content = "断开蓝牙";
+            }
+        }
+        else if (selectedBt is not null)
+        {
+            BtConnectToggleButton.IsEnabled = true;
+            BtConnectToggleButton.Appearance = ControlAppearance.Primary;
+            BtConnectToggleButton.Icon = new SymbolIcon(SymbolRegular.PlugConnected20);
+            BtConnectToggleButton.Content = "连接蓝牙";
+        }
+        else
+        {
+            BtConnectToggleButton.IsEnabled = false;
+            BtConnectToggleButton.Appearance = ControlAppearance.Secondary;
+            BtConnectToggleButton.Icon = new SymbolIcon(SymbolRegular.Bluetooth20);
+            BtConnectToggleButton.Content = "请先配对手机";
         }
 
         // Card 3 Status Pill & Placeholder: WiFi LAN
@@ -2706,30 +3055,79 @@ public partial class MainWindow : FluentWindow
         var selectedBt = BluetoothDeviceCombo.SelectedItem as BluetoothDeviceItem;
         var btDisplayName = selectedBt?.Name
             ?? (!string.IsNullOrWhiteSpace(_btLinkPreview?.DeviceName) ? _btLinkPreview!.DeviceName : null);
+        var btProbeHit = selectedBt is not null
+            && _btProbeResult is not null
+            && string.Equals(_btProbeResult.DeviceId, selectedBt.DeviceId, StringComparison.OrdinalIgnoreCase)
+            ? _btProbeResult
+            : null;
 
         ApplyUsageBadge(OverviewBtUsageBadge, OverviewBtUsageText, btMic, btPb);
         if (btClient is not null)
         {
             var bs = btClient.CurrentStats;
+            OverviewBtConnectButton.Visibility = Visibility.Visible;
             if (bs.State == ConnectionState.Connecting)
             {
+                var elapsed = FormatConnectingElapsed(bs);
                 OverviewBtDot.Fill = new SolidColorBrush(amber);
-                OverviewBtTitleText.Text = btDisplayName ?? "蓝牙手机";
-                OverviewBtSubText.Text = "正在建立 RFCOMM 蓝牙通道…";
+                OverviewBtTitleText.Text = $"{btDisplayName ?? "蓝牙手机"} · 连接中{elapsed}";
+                OverviewBtSubText.Text = bs.StatusDetail;
+                OverviewBtProgressBar.Visibility = Visibility.Visible;
+                OverviewBtConnectButton.Appearance = ControlAppearance.Danger;
+                OverviewBtConnectButton.Content = "取消";
             }
             else
             {
                 var (qText, qCol) = FormatRttQuality(bs.RttMs, bs.HasRttSample);
+                var streaming = bs.MicStreaming || bs.PlaybackStreaming;
                 OverviewBtDot.Fill = new SolidColorBrush(qCol);
                 OverviewBtTitleText.Text = bs.RemoteDeviceName ?? btDisplayName ?? "蓝牙手机";
-                OverviewBtSubText.Text = $"已连接 · 音频活跃 · RTT {qText}";
+                OverviewBtSubText.Text = streaming
+                    ? $"已连接 · 音频活跃 · RTT {qText}"
+                    : $"已连接 · 通道就绪 · RTT {qText}";
+                OverviewBtProgressBar.Visibility = Visibility.Collapsed;
+                OverviewBtConnectButton.Appearance = ControlAppearance.Secondary;
+                OverviewBtConnectButton.Content = "断开";
             }
+        }
+        else if (_btProbingNow)
+        {
+            OverviewBtDot.Fill = new SolidColorBrush(amber);
+            OverviewBtTitleText.Text = btDisplayName ?? "蓝牙手机";
+            OverviewBtSubText.Text = "正在检测手机互联蓝牙服务…";
+            OverviewBtProgressBar.Visibility = Visibility.Visible;
+            OverviewBtConnectButton.Visibility = Visibility.Visible;
+            OverviewBtConnectButton.Appearance = ControlAppearance.Primary;
+            OverviewBtConnectButton.Content = "连接";
         }
         else if (selectedBt is not null)
         {
+            OverviewBtProgressBar.Visibility = Visibility.Collapsed;
             OverviewBtTitleText.Text = selectedBt.Name;
+            OverviewBtConnectButton.Visibility = Visibility.Visible;
+            OverviewBtConnectButton.Appearance = ControlAppearance.Primary;
+            OverviewBtConnectButton.Content = "连接";
             var preview = _btLinkPreview;
-            if (preview is not null && string.Equals(preview.DeviceId, selectedBt.DeviceId, StringComparison.OrdinalIgnoreCase))
+            if (btProbeHit is not null)
+            {
+                if (btProbeHit.ServiceOnline)
+                {
+                    var chTag = btProbeHit.Channel > 0 ? $" (通道 #{btProbeHit.Channel})" : "";
+                    OverviewBtDot.Fill = new SolidColorBrush(green);
+                    OverviewBtSubText.Text = $"蓝牙服务在线{chTag} · 可直接开启";
+                }
+                else if (btProbeHit.DeviceReachable)
+                {
+                    OverviewBtDot.Fill = new SolidColorBrush(amber);
+                    OverviewBtSubText.Text = "手机在线 · 请打开手机 App 点「启动服务」";
+                }
+                else
+                {
+                    OverviewBtDot.Fill = new SolidColorBrush(amber);
+                    OverviewBtSubText.Text = "蓝牙未连通 · 点击进入设备页核验或重配";
+                }
+            }
+            else if (preview is not null && string.Equals(preview.DeviceId, selectedBt.DeviceId, StringComparison.OrdinalIgnoreCase))
             {
                 if (preview.IsConnected)
                 {
@@ -2739,7 +3137,7 @@ public partial class MainWindow : FluentWindow
                 else if (preview.IsPaired)
                 {
                     OverviewBtDot.Fill = new SolidColorBrush(slate);
-                    OverviewBtSubText.Text = "已配对 · 待命（点击管理/切换手机）";
+                    OverviewBtSubText.Text = "已配对 · 待命（点击管理/检测服务）";
                 }
                 else
                 {
@@ -2755,6 +3153,8 @@ public partial class MainWindow : FluentWindow
         }
         else
         {
+            OverviewBtProgressBar.Visibility = Visibility.Collapsed;
+            OverviewBtConnectButton.Visibility = Visibility.Collapsed;
             OverviewBtDot.Fill = new SolidColorBrush(slate);
             OverviewBtTitleText.Text = "未配对蓝牙手机";
             OverviewBtSubText.Text = "点击进入「设备与连接」扫码配对";
@@ -2812,6 +3212,16 @@ public partial class MainWindow : FluentWindow
 
     #region Meters & External Callbacks (Hotkeys / Tray / Lifecycle)
 
+    private static string FormatConnectingElapsed(BridgeStats stats)
+    {
+        if (stats.State != ConnectionState.Connecting || !stats.ConnectingSinceUtc.HasValue)
+        {
+            return "";
+        }
+        var secs = Math.Max(1, (int)(DateTime.UtcNow - stats.ConnectingSinceUtc.Value).TotalSeconds);
+        return $" {secs}s";
+    }
+
     private void MeterTimer_Tick(object? sender, EventArgs e)
     {
         var rmsDb = _audio.IsRunning ? _audio.CurrentRmsDb : -60f;
@@ -2836,6 +3246,16 @@ public partial class MainWindow : FluentWindow
             var spkDb = _speakerAudio.IsRunning ? _speakerAudio.CurrentRmsDb : -60f;
             var spkNorm = Math.Clamp((spkDb + 60f) / 60f, 0f, 1f);
             SpeakerMeterFill.Width = spkMaxWidth * spkNorm;
+        }
+
+        // Tick elapsed connection timer every 1s (25 * 40ms) so users clearly see active Bluetooth connecting progress
+        if (++_connectingTickCounter >= 25)
+        {
+            _connectingTickCounter = 0;
+            if (AllClients.Any(c => c.State == ConnectionState.Connecting))
+            {
+                RefreshAllStatusUi();
+            }
         }
     }
 
@@ -2956,6 +3376,8 @@ public partial class MainWindow : FluentWindow
 
         _meterTimer.Stop();
         _btPreviewTimer.Stop();
+        try { _btProbeCts?.Cancel(); } catch { }
+        _btProbeCts?.Dispose();
         try { _vbCableInstallCts?.Cancel(); } catch { }
         _vbCableInstallCts?.Dispose();
     }

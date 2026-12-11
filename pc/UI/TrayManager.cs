@@ -31,6 +31,7 @@ public sealed class TrayManager : IDisposable
     public event Action? ToggleMuteRequested;
     public event Action? TogglePlaybackRequested;
     public event Action<bool>? AutoStartToggled;
+    public event Action? CheckUpdateRequested;
     public event Action? ExitRequested;
 
     public TrayManager()
@@ -60,6 +61,7 @@ public sealed class TrayManager : IDisposable
         menu.Items.Add(_playbackItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_autoStartItem);
+        menu.Items.Add("检查更新…", null, (_, _) => CheckUpdateRequested?.Invoke());
         menu.Items.Add("退出手机互联", null, (_, _) => ExitRequested?.Invoke());
 
         _notifyIcon = new NotifyIcon

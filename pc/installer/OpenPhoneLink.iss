@@ -1,8 +1,8 @@
 ; OpenPhoneLink (手机互联) Windows Installer Script for Inno Setup 6
-; Build via: ISCC.exe /DAppVersion=2.0.0 installer\OpenPhoneLink.iss
+; Build via: ISCC.exe /DAppVersion=2.1.0 installer\OpenPhoneLink.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.1.0"
 #endif
 
 #define AppName "OpenPhoneLink 手机互联"

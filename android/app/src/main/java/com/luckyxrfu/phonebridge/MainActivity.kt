@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import com.luckyxrfu.phonebridge.service.BridgeForegroundService
+import com.luckyxrfu.phonebridge.service.UsbAudioSyncReceiver
 import com.luckyxrfu.phonebridge.state.BridgeStateStore
 import com.luckyxrfu.phonebridge.ui.PhoneBridgeScreen
 import com.luckyxrfu.phonebridge.ui.theme.PhoneBridgeTheme
@@ -51,6 +52,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         refreshPermissions()
+        UsbAudioSyncReceiver.ensureUsbDisconnectWatcherRegistered(applicationContext)
+        UsbAudioSyncReceiver.verifyUsbExclusiveStillValid(this)
         BridgeStateStore.update { it.copy(lanIps = NetworkUtils.getLocalIpv4Addresses()) }
         handleAutoStartIntent(intent)
 
@@ -96,6 +99,14 @@ class MainActivity : ComponentActivity() {
                             BridgeForegroundService.stopPlayback(this)
                         }
                     },
+                    onExitUsbExclusive = {
+                        val usbConnected = UsbAudioSyncReceiver.isUsbDataConnected(this)
+                        UsbAudioSyncReceiver.clearUsbExclusiveState(
+                            this,
+                            if (usbConnected) "已退出 USB 独占状态，可切换至蓝牙/局域网或重新授权"
+                            else "检测到 USB 已断开，已自动退出 USB 独占模式"
+                        )
+                    },
                     onToggleAutoMuteSpeaker = { enabled ->
                         BridgeStateStore.update { it.copy(autoMuteSpeaker = enabled) }
                         if (uiState.serviceRunning) {
@@ -117,6 +128,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissions()
+        UsbAudioSyncReceiver.verifyUsbExclusiveStillValid(this)
         BridgeStateStore.update { it.copy(lanIps = NetworkUtils.getLocalIpv4Addresses()) }
     }
 

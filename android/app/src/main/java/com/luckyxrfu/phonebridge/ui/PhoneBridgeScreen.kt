@@ -60,6 +60,7 @@ fun PhoneBridgeScreen(
     onUpdateEffects: (ns: Boolean, aec: Boolean, agc: Boolean) -> Unit,
     onAuthorizePlayback: () -> Unit,
     onStopPlayback: () -> Unit,
+    onExitUsbExclusive: () -> Unit,
     onToggleAutoMuteSpeaker: (Boolean) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -224,7 +225,7 @@ fun PhoneBridgeScreen(
                 iconRes = R.drawable.ic_stat_phonebridge_audio,
                 title = "手机声",
                 subtitle = when {
-                    state.usbExclusiveAudioActive -> "USB 独占 · 外放静音"
+                    state.usbExclusiveAudioActive -> "USB 独占 · 点此退出/切换"
                     state.playbackStreaming -> {
                         val ch = shortTransportName(state.playbackTransportLabel)
                         val prefix = if (ch.isNotBlank()) "$ch · " else ""
@@ -243,7 +244,8 @@ fun PhoneBridgeScreen(
                 onClick = {
                     when {
                         state.usbExclusiveAudioActive -> {
-                            Toast.makeText(context, "当前为 USB 独占模式，请在电脑端按 Ctrl+Alt+S 关闭手机声", Toast.LENGTH_SHORT).show()
+                            onExitUsbExclusive()
+                            Toast.makeText(context, "已退出 USB 独占状态，可随时切换蓝牙/WiFi 或重新授权", Toast.LENGTH_SHORT).show()
                         }
                         state.playbackStreaming -> {
                             onStopPlayback()

@@ -109,6 +109,7 @@ class BridgeForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         BridgeNotificationHelper.ensureChannel(this)
+        UsbAudioSyncReceiver.ensureUsbDisconnectWatcherRegistered(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -344,33 +345,38 @@ class BridgeForegroundService : Service() {
 
             var server: BluetoothServerSocket? = null
             try {
+                // Keep ONE persistent RFCOMM server socket open across reconnects so Android does NOT
+                // rotate the RFCOMM channel number or drop the SDP record after each client disconnect.
                 server = adapter.listenUsingRfcommWithServiceRecord("PhoneBridge", uuid)
                 btServerSocket = server
                 BridgeStateStore.update { it.copy(bluetoothReady = true) }
 
-                val btSocket: BluetoothSocket = server.accept()
-                try { server.close() } catch (_: Exception) {}
-                btServerSocket = null
-
-                val remoteName = try {
-                    btSocket.remoteDevice?.name ?: "PC"
-                } catch (_: Exception) {
-                    "PC"
-                }
-
-                launchClientSession(
-                    transportKey = TRANSPORT_KEY_BT,
-                    closeable = btSocket,
-                    transportLabel = "蓝牙 ($remoteName)",
-                    prepareStreams = {
-                        Pair(btSocket.inputStream, btSocket.outputStream)
+                while (running.get() && adapter.isEnabled) {
+                    val btSocket: BluetoothSocket = server.accept()
+                    val remoteName = try {
+                        btSocket.remoteDevice?.name ?: "PC"
+                    } catch (_: Exception) {
+                        "PC"
                     }
-                )
+
+                    launchClientSession(
+                        transportKey = TRANSPORT_KEY_BT,
+                        closeable = btSocket,
+                        transportLabel = "蓝牙 ($remoteName)",
+                        prepareStreams = {
+                            Pair(btSocket.inputStream, btSocket.outputStream)
+                        }
+                    )
+                }
             } catch (_: Exception) {
-                try { server?.close() } catch (_: Exception) {}
-                btServerSocket = null
                 if (!running.get()) break
+                BridgeStateStore.update { it.copy(bluetoothReady = false) }
                 try { Thread.sleep(1500) } catch (_: InterruptedException) { break }
+            } finally {
+                try { server?.close() } catch (_: Exception) {}
+                if (btServerSocket === server) {
+                    btServerSocket = null
+                }
             }
         }
         BridgeStateStore.update { it.copy(bluetoothReady = false) }
@@ -475,6 +481,9 @@ class BridgeForegroundService : Service() {
             sessions.remove(session.sessionId, session)
 
             val (stoppedMic, stoppedPlayback) = releaseSessionModules(session.sessionId)
+            if (session.transportKey == TRANSPORT_KEY_USB) {
+                UsbAudioSyncReceiver.verifyUsbExclusiveStillValid(this)
+            }
             syncSessionUiState(
                 stoppedMic = stoppedMic,
                 stoppedPlayback = stoppedPlayback,
@@ -641,6 +650,10 @@ class BridgeForegroundService : Service() {
                         }
                     )
                 }
+
+                "clear_usb_exclusive" -> {
+                    UsbAudioSyncReceiver.clearUsbExclusiveState(this)
+                }
             }
         }
     }
@@ -694,7 +707,13 @@ class BridgeForegroundService : Service() {
                 mediaProjection = proj
                 mediaProjectionCallback = cb
             }
-            BridgeStateStore.update { it.copy(playbackAuthorized = true) }
+            BridgeStateStore.update {
+                it.copy(
+                    playbackAuthorized = true,
+                    usbExclusiveAudioActive = false,
+                    usbExclusiveDetail = ""
+                )
+            }
             onPlaybackProjectionReady()
         } catch (e: Exception) {
             BridgeStateStore.update {
@@ -866,7 +885,9 @@ class BridgeForegroundService : Service() {
                             playbackStreaming = true,
                             playbackTransportLabel = session.transportLabel,
                             playbackSampleRate = sampleRate,
-                            playbackFrameMs = frameMs
+                            playbackFrameMs = frameMs,
+                            usbExclusiveAudioActive = false,
+                            usbExclusiveDetail = ""
                         )
                         updated.copy(statusMessage = buildStatusMessage(updated))
                     }
@@ -1247,7 +1268,9 @@ class BridgeForegroundService : Service() {
         serverThread = null
         btServerThread = null
 
+        val usbStillConnected = UsbAudioSyncReceiver.isUsbDataConnected(this)
         BridgeStateStore.update {
+            val keepUsbExclusive = it.usbExclusiveAudioActive && usbStillConnected
             it.copy(
                 serviceRunning = false,
                 clientConnected = false,
@@ -1258,9 +1281,11 @@ class BridgeForegroundService : Service() {
                 isStreaming = false,
                 playbackStreaming = false,
                 bluetoothReady = false,
+                usbExclusiveAudioActive = keepUsbExclusive,
+                usbExclusiveDetail = if (keepUsbExclusive) it.usbExclusiveDetail else "",
                 rmsDb = -60f,
                 playbackRmsDb = -60f,
-                statusMessage = if (it.usbExclusiveAudioActive) {
+                statusMessage = if (keepUsbExclusive) {
                     "手机声音正通过电脑播音（USB 独占 · 外放已静音）"
                 } else {
                     "服务已停止"

@@ -14,10 +14,13 @@ public sealed class BluetoothConnection : IDisposable
     public Stream ReadStream { get; }
     public Stream WriteStream { get; }
     public string DeviceName { get; }
+    public uint? RfcommChannel { get; }
+    public string EngineTag { get; }
 
-    private readonly StreamSocket _socket;
-    private readonly RfcommDeviceService _service;
-    private readonly BluetoothDevice _device;
+    private readonly StreamSocket? _socket;
+    private readonly RfcommDeviceService? _service;
+    private readonly BluetoothDevice? _device;
+    private readonly Win32RfcommStream? _win32Stream;
 
     public BluetoothConnection(
         BluetoothDevice device,
@@ -28,17 +31,416 @@ public sealed class BluetoothConnection : IDisposable
         _service = service;
         _socket = socket;
         DeviceName = device.Name;
+        EngineTag = "WinRT";
         ReadStream = socket.InputStream.AsStreamForRead(bufferSize: 4096);
         WriteStream = socket.OutputStream.AsStreamForWrite(bufferSize: 4096);
     }
 
+    internal BluetoothConnection(
+        string deviceName,
+        Win32RfcommStream stream,
+        uint channel)
+    {
+        _win32Stream = stream;
+        DeviceName = deviceName;
+        RfcommChannel = channel;
+        EngineTag = $"RFCOMM #{channel}";
+        ReadStream = stream;
+        WriteStream = stream;
+    }
+
     public void Dispose()
     {
+        if (_win32Stream is not null)
+        {
+            try { _win32Stream.Dispose(); } catch { }
+            return;
+        }
         try { ReadStream.Dispose(); } catch { }
         try { WriteStream.Dispose(); } catch { }
-        try { _socket.Dispose(); } catch { }
-        try { _service.Dispose(); } catch { }
-        try { _device.Dispose(); } catch { }
+        try { _socket?.Dispose(); } catch { }
+        try { _service?.Dispose(); } catch { }
+        try { _device?.Dispose(); } catch { }
+    }
+}
+
+internal sealed class Win32RfcommStream : Stream
+{
+    private const int SdBoth = 2;
+    private static readonly IntPtr InvalidSocket = new(-1);
+
+    private long _socketHandle;
+    private readonly object _writeLock = new();
+
+    public Win32RfcommStream(IntPtr socket)
+    {
+        _socketHandle = socket.ToInt64();
+    }
+
+    private IntPtr GetSocket() => new(Volatile.Read(ref _socketHandle));
+
+    public override bool CanRead => Volatile.Read(ref _socketHandle) != InvalidSocket.ToInt64();
+    public override bool CanSeek => false;
+    public override bool CanWrite => Volatile.Read(ref _socketHandle) != InvalidSocket.ToInt64();
+    public override long Length => throw new NotSupportedException();
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override void Flush() { }
+    public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        var sock = GetSocket();
+        if (sock == InvalidSocket) return 0;
+        if (count <= 0) return 0;
+
+        byte[] target = offset == 0 ? buffer : new byte[count];
+        int n = Win32BluetoothNative.recv(sock, target, count, 0);
+        if (n > 0)
+        {
+            if (offset != 0) Buffer.BlockCopy(target, 0, buffer, offset, n);
+            return n;
+        }
+        if (n == 0) return 0;
+
+        var err = Win32BluetoothNative.WSAGetLastError();
+        if (Volatile.Read(ref _socketHandle) == InvalidSocket.ToInt64()) return 0;
+        throw new IOException($"蓝牙读取失败 (WSA {err})");
+    }
+
+    public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var ctr = cancellationToken.CanBeCanceled
+            ? cancellationToken.Register(CloseSocket)
+            : default;
+
+        try
+        {
+            return await Task.Run(() => Read(buffer, offset, count)).ConfigureAwait(false);
+        }
+        catch when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var tmp = new byte[buffer.Length];
+        var n = await ReadAsync(tmp, 0, tmp.Length, cancellationToken).ConfigureAwait(false);
+        if (n > 0) tmp.AsSpan(0, n).CopyTo(buffer.Span);
+        return n;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        var sock = GetSocket();
+        if (sock == InvalidSocket) throw new IOException("蓝牙连接已关闭");
+        if (count <= 0) return;
+
+        lock (_writeLock)
+        {
+            int sentTotal = 0;
+            while (sentTotal < count)
+            {
+                int chunkLen = count - sentTotal;
+                byte[] chunk;
+                if (offset == 0 && sentTotal == 0)
+                {
+                    chunk = buffer;
+                }
+                else
+                {
+                    chunk = new byte[chunkLen];
+                    Buffer.BlockCopy(buffer, offset + sentTotal, chunk, 0, chunkLen);
+                }
+
+                int sent = Win32BluetoothNative.send(sock, chunk, chunkLen, 0);
+                if (sent <= 0)
+                {
+                    var err = Win32BluetoothNative.WSAGetLastError();
+                    throw new IOException($"蓝牙写入失败 (WSA {err})");
+                }
+                sentTotal += sent;
+            }
+        }
+    }
+
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.Run(() => Write(buffer, offset, count), cancellationToken);
+    }
+
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var arr = buffer.ToArray();
+        return new ValueTask(WriteAsync(arr, 0, arr.Length, cancellationToken));
+    }
+
+    private void CloseSocket()
+    {
+        var prev = Interlocked.Exchange(ref _socketHandle, InvalidSocket.ToInt64());
+        if (prev != InvalidSocket.ToInt64())
+        {
+            var sock = new IntPtr(prev);
+            try { Win32BluetoothNative.shutdown(sock, SdBoth); } catch { }
+            try { Win32BluetoothNative.closesocket(sock); } catch { }
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        CloseSocket();
+        base.Dispose(disposing);
+    }
+}
+
+internal static class Win32BluetoothNative
+{
+    public const int AfBth = 32;
+    public const int SockStream = 1;
+    public const int BthProtoRfcomm = 3;
+    public const uint NsBth = 16;
+    public const uint LupReturnName = 0x0010;
+    public const uint LupReturnType = 0x0020;
+    public const uint LupReturnAddr = 0x0100;
+    public const uint LupFlushCache = 0x1000;
+    public const int FionBio = unchecked((int)0x8004667E);
+    public const int SolSocket = 0xFFFF;
+    public const int SoSndTimeo = 0x1005;
+    public const int SoRcvTimeo = 0x1006;
+    public const int SoError = 0x1007;
+    public const int WsaEWouldBlock = 10035;
+    public const int WsaEInProgress = 10036;
+    public const int WsaENoMore = 10110;
+    public const int WsaServiceNotFound = 10108;
+
+    public static readonly Guid RfcommProtocolUuid = Guid.Parse("00000003-0000-1000-8000-00805f9b34fb");
+    private static readonly Lazy<bool> WsaInitialized = new(() =>
+    {
+        try { return WSAStartup(0x0202, out _) == 0; }
+        catch { return false; }
+    });
+
+    public static bool EnsureWsa() => WsaInitialized.Value;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WSADATA
+    {
+        public ushort wVersion;
+        public ushort wHighVersion;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 257)] public byte[] szDescription;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 129)] public byte[] szSystemStatus;
+        public ushort iMaxSockets;
+        public ushort iMaxUdpDg;
+        public IntPtr lpVendorInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct WSAQUERYSET
+    {
+        public uint dwSize;
+        public string? lpszServiceInstanceName;
+        public IntPtr lpServiceClassId;
+        public IntPtr lpVersion;
+        public string? lpszComment;
+        public uint dwNameSpace;
+        public IntPtr lpNSProviderId;
+        public string? lpszContext;
+        public uint dwNumberOfProtocols;
+        public IntPtr lpafpProtocols;
+        public string? lpszQueryString;
+        public uint dwNumberOfCsAddrs;
+        public IntPtr lpcsaBuffer;
+        public uint dwOutputFlags;
+        public IntPtr lpBlob;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SOCKET_ADDRESS
+    {
+        public IntPtr lpSockaddr;
+        public int iSockaddrLength;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CSADDR_INFO
+    {
+        public SOCKET_ADDRESS LocalAddr;
+        public SOCKET_ADDRESS RemoteAddr;
+        public int iSocketType;
+        public int iProtocol;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    public struct SOCKADDR_BTH
+    {
+        public ushort addressFamily;
+        public ulong btAddr;
+        public Guid serviceClassId;
+        public uint port;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FD_SET_SINGLE
+    {
+        public uint fd_count;
+        public IntPtr fd_0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TIMEVAL
+    {
+        public int tv_sec;
+        public int tv_usec;
+    }
+
+    [DllImport("ws2_32.dll")]
+    public static extern int WSAStartup(ushort wVersionRequested, out WSADATA lpWSAData);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int WSAGetLastError();
+
+    [DllImport("ws2_32.dll", CharSet = CharSet.Unicode)]
+    public static extern int WSALookupServiceBeginW(
+        ref WSAQUERYSET lpqsRestrictions,
+        uint dwControlFlags,
+        out IntPtr lphLookup);
+
+    [DllImport("ws2_32.dll", CharSet = CharSet.Unicode)]
+    public static extern int WSALookupServiceNextW(
+        IntPtr hLookup,
+        uint dwControlFlags,
+        ref uint lpdwBufferLength,
+        IntPtr lpqsResults);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int WSALookupServiceEnd(IntPtr hLookup);
+
+    [DllImport("ws2_32.dll")]
+    public static extern IntPtr socket(int af, int type, int protocol);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int connect(IntPtr s, ref SOCKADDR_BTH name, int namelen);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int ioctlsocket(IntPtr s, int cmd, ref uint argp);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int select(
+        int nfds,
+        IntPtr readfds,
+        ref FD_SET_SINGLE writefds,
+        ref FD_SET_SINGLE exceptfds,
+        ref TIMEVAL timeout);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int setsockopt(IntPtr s, int level, int optname, ref uint optval, int optlen);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int getsockopt(IntPtr s, int level, int optname, out int optval, ref int optlen);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int recv(IntPtr s, byte[] buf, int len, int flags);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int send(IntPtr s, byte[] buf, int len, int flags);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int shutdown(IntPtr s, int how);
+
+    [DllImport("ws2_32.dll")]
+    public static extern int closesocket(IntPtr s);
+
+    public sealed record SdpQueryResult(
+        List<(string ServiceName, uint Channel)> Matches,
+        int WsaError);
+
+    public static SdpQueryResult QuerySdpServices(string macWithColons, Guid serviceUuid, bool flushCache)
+    {
+        var matches = new List<(string ServiceName, uint Channel)>();
+        if (!EnsureWsa()) return new SdpQueryResult(matches, -1);
+
+        var guidPtr = Marshal.AllocHGlobal(16);
+        try
+        {
+            Marshal.Copy(serviceUuid.ToByteArray(), 0, guidPtr, 16);
+            var qs = new WSAQUERYSET
+            {
+                dwSize = (uint)Marshal.SizeOf<WSAQUERYSET>(),
+                dwNameSpace = NsBth,
+                lpServiceClassId = guidPtr,
+                lpszContext = $"({macWithColons})"
+            };
+
+            uint flags = LupReturnName | LupReturnAddr | LupReturnType;
+            if (flushCache) flags |= LupFlushCache;
+
+            int rc = WSALookupServiceBeginW(ref qs, flags, out var hLookup);
+            if (rc != 0)
+            {
+                return new SdpQueryResult(matches, WSAGetLastError());
+            }
+
+            try
+            {
+                const uint bufLen = 16384;
+                var buf = Marshal.AllocHGlobal((int)bufLen);
+                try
+                {
+                    while (true)
+                    {
+                        uint curLen = bufLen;
+                        rc = WSALookupServiceNextW(hLookup, flags, ref curLen, buf);
+                        if (rc != 0)
+                        {
+                            int err = WSAGetLastError();
+                            return new SdpQueryResult(matches, matches.Count > 0 ? 0 : err);
+                        }
+
+                        var res = Marshal.PtrToStructure<WSAQUERYSET>(buf);
+                        uint port = 0;
+                        if (res.dwNumberOfCsAddrs > 0 && res.lpcsaBuffer != IntPtr.Zero)
+                        {
+                            var cs = Marshal.PtrToStructure<CSADDR_INFO>(res.lpcsaBuffer);
+                            if (cs.RemoteAddr.lpSockaddr != IntPtr.Zero &&
+                                cs.RemoteAddr.iSockaddrLength >= Marshal.SizeOf<SOCKADDR_BTH>())
+                            {
+                                var sa = Marshal.PtrToStructure<SOCKADDR_BTH>(cs.RemoteAddr.lpSockaddr);
+                                port = sa.port;
+                            }
+                        }
+
+                        if (port is >= 1 and <= 30)
+                        {
+                            matches.Add((res.lpszServiceInstanceName ?? "", port));
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buf);
+                }
+            }
+            finally
+            {
+                WSALookupServiceEnd(hLookup);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(guidPtr);
+        }
     }
 }
 
@@ -219,7 +621,7 @@ public static class BluetoothService
 
     /// <summary>
     /// No-ADB automatic discovery: probes all non-accessory paired Classic Bluetooth devices in parallel
-    /// (4.5s timeout each) for the PhoneBridge RFCOMM UUID, returning immediately as soon as an online phone replies.
+    /// using native Win32 fresh SDP (LUP_FLUSHCACHE) for the OpenPhoneLink RFCOMM UUID, falling back to WinRT.
     /// </summary>
     public static async Task<(BluetoothDeviceItem? Device, int ProbedCount, string Message)> FindOnlinePhoneAsync(
         CancellationToken ct,
@@ -237,51 +639,177 @@ public static class BluetoothService
             candidates = paired;
         }
 
-        onProgress?.Invoke($"正在并行探测 {candidates.Count} 台已配对手机（每台最长 4.5 秒）…");
+        onProgress?.Invoke($"正在并行扫描 {candidates.Count} 台已配对手机的蓝牙服务（约 1~4 秒）…");
 
-        var rfcommId = RfcommServiceId.FromUuid(BridgeConstants.BluetoothRfcommUuid);
         using var winnerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         var probeTasks = candidates.Select(async item =>
         {
             using var devCts = CancellationTokenSource.CreateLinkedTokenSource(winnerCts.Token);
-            devCts.CancelAfter(4500);
+            devCts.CancelAfter(5000);
             try
             {
-                using var dev = await BluetoothDevice.FromIdAsync(item.DeviceId).AsTask(devCts.Token).ConfigureAwait(false);
-                if (dev is null) return null;
-                var svc = await dev.GetRfcommServicesForIdAsync(rfcommId, BluetoothCacheMode.Uncached)
-                    .AsTask(devCts.Token).ConfigureAwait(false);
-                if (svc.Error == BluetoothError.Success && svc.Services.Count > 0)
+                var probe = await ProbeDeviceReadinessAsync(item.DeviceId, item.Name, devCts.Token).ConfigureAwait(false);
+                if (probe.ServiceOnline)
                 {
-                    foreach (var s in svc.Services) { try { s.Dispose(); } catch { } }
-                    return item;
+                    return ((BluetoothDeviceItem?)item, probe.Channel);
                 }
             }
             catch
             {
-                // Device unreachable or not running PhoneBridge
+                // Device unreachable or not running OpenPhoneLink
             }
-            return null;
+            return ((BluetoothDeviceItem?)null, 0u);
         }).ToList();
 
-        var remaining = new List<Task<BluetoothDeviceItem?>>(probeTasks);
+        var remaining = new List<Task<(BluetoothDeviceItem? Item, uint Channel)>>(probeTasks);
         while (remaining.Count > 0)
         {
             var finished = await Task.WhenAny(remaining).ConfigureAwait(false);
             remaining.Remove(finished);
-            var hit = await finished.ConfigureAwait(false);
+            var (hit, ch) = await finished.ConfigureAwait(false);
             if (hit is not null)
             {
                 winnerCts.Cancel();
-                return (hit, candidates.Count, $"✓ 已找到在线手机「{hit.Name}」（共探测 {candidates.Count} 台）");
+                var chNote = ch > 0 ? $" · 通道 #{ch}" : "";
+                return (hit, candidates.Count, $"✓ 已找到在线手机「{hit.Name}」{chNote}（共扫描 {candidates.Count} 台）");
             }
         }
 
         return (
             null,
             candidates.Count,
-            $"已探测 {candidates.Count} 台已配对手机，但未检测到运行中的「手机互联」蓝牙服务。请确认手机蓝牙已开、已打开「手机互联」并点「启动服务」。");
+            $"已扫描 {candidates.Count} 台已配对手机，均未检测到运行中的「手机互联」蓝牙服务。请确认手机蓝牙已开、手机端已点「启动服务」并授予「附近设备」权限。");
+    }
+
+    /// <summary>
+    /// Fast, non-disruptive readiness probe (~0.5~2s) using Win32 fresh SDP (LUP_FLUSHCACHE) to verify:
+    /// (1) Is the paired phone reachable over Bluetooth radio?
+    /// (2) Is the OpenPhoneLink RFCOMM service live, and on which exact channel?
+    /// </summary>
+    public static async Task<BluetoothProbeResult> ProbeDeviceReadinessAsync(
+        string? deviceId,
+        string? displayName,
+        CancellationToken ct = default)
+    {
+        var label = string.IsNullOrWhiteSpace(displayName) ? "所选手机" : displayName.Trim();
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            return new BluetoothProbeResult("", label, ServiceOnline: false, DeviceReachable: false, Channel: 0,
+                "请先选择一台已配对的手机");
+        }
+
+        var macKey = ExtractMacKeyFromDeviceId(deviceId);
+        if (macKey.Length == 12)
+        {
+            var macColon = FormatMac(macKey);
+            try
+            {
+                var (channels, reachable, wsaErr) = await QueryPhoneBridgeChannelsWin32Async(macColon, ct)
+                    .ConfigureAwait(false);
+                if (channels.Count > 0)
+                {
+                    var ch = channels[^1];
+                    return new BluetoothProbeResult(
+                        deviceId, label,
+                        ServiceOnline: true, DeviceReachable: true, Channel: ch,
+                        $"✓ 已就绪 · 检测到「手机互联」蓝牙服务（通道 #{ch}）");
+                }
+
+                if (reachable)
+                {
+                    return new BluetoothProbeResult(
+                        deviceId, label,
+                        ServiceOnline: false, DeviceReachable: true, Channel: 0,
+                        $"⚠ 已连通「{label}」，但未检测到「手机互联」服务：请打开手机 App 点「启动服务」并允许「附近设备」权限");
+                }
+
+                return new BluetoothProbeResult(
+                    deviceId, label,
+                    ServiceOnline: false, DeviceReachable: false, Channel: 0,
+                    $"⚠ 无法连通「{label}」蓝牙（WSA {wsaErr}）：请确认手机蓝牙已开、在附近；若手机删过电脑配对请双方重新配对");
+            }
+            catch (OperationCanceledException)
+            {
+                return new BluetoothProbeResult(deviceId, label, false, false, 0, "检测已取消");
+            }
+            catch
+            {
+                // Fall through to WinRT probe
+            }
+        }
+
+        // WinRT fallback when MAC cannot be parsed from DeviceId
+        try
+        {
+            using var devCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            devCts.CancelAfter(4500);
+            using var dev = await BluetoothDevice.FromIdAsync(deviceId).AsTask(devCts.Token).ConfigureAwait(false);
+            if (dev is null)
+            {
+                return new BluetoothProbeResult(deviceId, label, false, false, 0, $"找不到设备「{label}」，请刷新蓝牙列表");
+            }
+            var rfcommId = RfcommServiceId.FromUuid(BridgeConstants.BluetoothRfcommUuid);
+            var svc = await dev.GetRfcommServicesForIdAsync(rfcommId, BluetoothCacheMode.Uncached)
+                .AsTask(devCts.Token).ConfigureAwait(false);
+            if (svc.Error == BluetoothError.Success && svc.Services.Count > 0)
+            {
+                foreach (var s in svc.Services) { try { s.Dispose(); } catch { } }
+                return new BluetoothProbeResult(deviceId, dev.Name, true, true, 0, "✓ 已就绪 · 检测到「手机互联」蓝牙服务");
+            }
+            return new BluetoothProbeResult(deviceId, dev.Name, false, dev.ConnectionStatus == BluetoothConnectionStatus.Connected, 0,
+                $"未在「{dev.Name}」检测到手机互联服务（{svc.Error}），请确认手机 App 已点「启动服务」");
+        }
+        catch (OperationCanceledException)
+        {
+            return new BluetoothProbeResult(deviceId, label, false, false, 0, $"探测「{label}」蓝牙超时，请确认手机蓝牙已开");
+        }
+        catch (Exception ex)
+        {
+            return new BluetoothProbeResult(deviceId, label, false, false, 0, $"探测失败：{ex.Message}");
+        }
+    }
+
+    private static async Task<(List<uint> Channels, bool DeviceReachable, int WsaError)> QueryPhoneBridgeChannelsWin32Async(
+        string macColon,
+        CancellationToken ct)
+    {
+        return await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // 1. Direct fresh SDP query for our exact OpenPhoneLink UUID (bypasses poisoned Windows SDP cache!)
+            var direct = Win32BluetoothNative.QuerySdpServices(macColon, BridgeConstants.BluetoothRfcommUuid, flushCache: true);
+            if (direct.Matches.Count > 0)
+            {
+                var chs = direct.Matches.Select(m => m.Channel).Distinct().ToList();
+                return (chs, true, 0);
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            // 2. Fallback: query ALL live RFCOMM services (00000003-...) with LUP_FLUSHCACHE.
+            //    This simultaneously (a) catches "PhoneBridge" by name on quirky drivers and
+            //    (b) proves whether the phone radio itself is reachable vs offline / stale-paired!
+            var allRfcomm = Win32BluetoothNative.QuerySdpServices(macColon, Win32BluetoothNative.RfcommProtocolUuid, flushCache: true);
+            if (allRfcomm.Matches.Count > 0)
+            {
+                var byName = allRfcomm.Matches
+                    .Where(m => string.Equals(m.ServiceName.Trim(), "PhoneBridge", StringComparison.OrdinalIgnoreCase))
+                    .Select(m => m.Channel)
+                    .Distinct()
+                    .ToList();
+                if (byName.Count > 0)
+                {
+                    return (byName, true, 0);
+                }
+
+                // Other RFCOMM services (Headset/OBEX/etc.) responded -> phone IS reachable, app service is simply not running!
+                return (new List<uint>(), true, direct.WsaError);
+            }
+
+            return (new List<uint>(), false, allRfcomm.WsaError != 0 ? allRfcomm.WsaError : direct.WsaError);
+        }, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -870,95 +1398,289 @@ public static class BluetoothService
     public static async Task<(BluetoothConnection? Connection, string ErrorMessage)> ConnectAsync(
         string deviceId,
         CancellationToken ct,
-        Action<string>? onProgress = null)
+        Action<string>? onProgress = null,
+        string? knownDeviceName = null)
+    {
+        var displayName = !string.IsNullOrWhiteSpace(knownDeviceName) ? knownDeviceName.Trim() : "蓝牙手机";
+        var macKey = ExtractMacKeyFromDeviceId(deviceId);
+
+        // Try to resolve friendly name quickly if caller didn't pass one
+        if (string.IsNullOrWhiteSpace(knownDeviceName))
+        {
+            try
+            {
+                using var nameCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                nameCts.CancelAfter(1500);
+                using var nameDev = await BluetoothDevice.FromIdAsync(deviceId).AsTask(nameCts.Token).ConfigureAwait(false);
+                if (nameDev is not null && !string.IsNullOrWhiteSpace(nameDev.Name))
+                {
+                    displayName = nameDev.Name.Trim();
+                }
+            }
+            catch { }
+        }
+
+        // === Primary Engine: Native Win32 Fresh SDP (LUP_FLUSHCACHE) + Direct AF_BTH RFCOMM Channel Connect ===
+        // Why: Android's RFCOMM channel number changes across restarts/reconnects, while Windows WinRT
+        // StreamSocket.ConnectAsync keeps dialing stale cached SDP channels and fails on already-paired phones!
+        if (macKey.Length == 12 && TryParseBluetoothAddress(macKey, out var btAddr))
+        {
+            var macColon = FormatMac(macKey);
+            try
+            {
+                onProgress?.Invoke($"正在扫描「{displayName}」实时蓝牙通道（刷新 SDP）…");
+                using var sdpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                sdpCts.CancelAfter(7000);
+                var (channels, reachable, wsaErr) = await QueryPhoneBridgeChannelsWin32Async(macColon, sdpCts.Token)
+                    .ConfigureAwait(false);
+
+                // Brief retry once if an older Android APK was mid-recreate of its RFCOMM server socket
+                if (channels.Count == 0 && !ct.IsCancellationRequested)
+                {
+                    onProgress?.Invoke(reachable
+                        ? $"已连通「{displayName}」，未立即找到服务，正在第 2 次刷新通道…"
+                        : $"首次蓝牙探测无响应，正在第 2 次唤醒「{displayName}」…");
+                    await Task.Delay(650, ct).ConfigureAwait(false);
+                    using var retrySdpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    retrySdpCts.CancelAfter(6000);
+                    (channels, reachable, wsaErr) = await QueryPhoneBridgeChannelsWin32Async(macColon, retrySdpCts.Token)
+                        .ConfigureAwait(false);
+                }
+
+                if (channels.Count > 0)
+                {
+                    int lastConnectErr = 0;
+                    // Try newest channel entry first
+                    for (var i = channels.Count - 1; i >= 0; i--)
+                    {
+                        var ch = channels[i];
+                        ct.ThrowIfCancellationRequested();
+                        onProgress?.Invoke($"已发现「{displayName}」蓝牙通道 #{ch}，正在建立 RFCOMM 连接…");
+
+                        var (sock, connectErr) = await ConnectWin32RfcommChannelAsync(btAddr, ch, timeoutMs: 7000, ct)
+                            .ConfigureAwait(false);
+                        if (sock != new IntPtr(-1))
+                        {
+                            var stream = new Win32RfcommStream(sock);
+                            return (new BluetoothConnection(displayName, stream, ch), "");
+                        }
+                        lastConnectErr = connectErr;
+                    }
+
+                    // Service WAS advertised on the phone, but direct Win32 AF_BTH connect returned a socket error;
+                    // try WinRT StreamSocket fallback before giving up.
+                    onProgress?.Invoke($"Win32 直连返回 WSA {lastConnectErr}，正在尝试 WinRT 备用通道…");
+                    var (winRtConn, winRtErr) = await ConnectWinRtFallbackAsync(deviceId, displayName, ct, onProgress)
+                        .ConfigureAwait(false);
+                    if (winRtConn is not null)
+                    {
+                        return (winRtConn, "");
+                    }
+                    return (null, $"已发现「{displayName}」蓝牙服务，但建立通道失败（WSA {lastConnectErr}；备用通道：{winRtErr}）。若手机端删除过电脑配对记录，请在电脑与手机两侧删除配对后重新配对。");
+                }
+
+                // Channels.Count == 0 after two fresh LUP_FLUSHCACHE queries: return exact, actionable diagnosis!
+                if (reachable)
+                {
+                    return (null, $"已连通「{displayName}」蓝牙，但手机端未运行「手机互联」服务。请打开手机 App 点「启动服务」并授予「附近设备」权限。");
+                }
+
+                return (null, $"无法连通「{displayName}」蓝牙射频（WSA {wsaErr}）。请确认手机蓝牙已开且在 10 米内；若手机已删除电脑配对，请在电脑和手机两侧取消配对后重配。");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return (null, "蓝牙连接已取消");
+            }
+            catch (OperationCanceledException)
+            {
+                return (null, $"查询「{displayName}」蓝牙通道超时。请确认手机蓝牙已开启、距离电脑较近，且手机端「手机互联」服务正在运行。");
+            }
+            catch
+            {
+                // Unexpected Win32 interop failure -> fall through to WinRT fallback below
+            }
+        }
+
+        // === Secondary Fallback: Hardened WinRT RfcommDeviceService ===
+        return await ConnectWinRtFallbackAsync(deviceId, displayName, ct, onProgress).ConfigureAwait(false);
+    }
+
+    private static Task<(IntPtr Socket, int WsaError)> ConnectWin32RfcommChannelAsync(
+        ulong btAddr,
+        uint channel,
+        int timeoutMs,
+        CancellationToken ct)
+    {
+        return Task.Run(() =>
+        {
+            var invalid = new IntPtr(-1);
+            if (!Win32BluetoothNative.EnsureWsa()) return (invalid, -1);
+
+            IntPtr sock = Win32BluetoothNative.socket(
+                Win32BluetoothNative.AfBth,
+                Win32BluetoothNative.SockStream,
+                Win32BluetoothNative.BthProtoRfcomm);
+            if (sock == invalid)
+            {
+                return (invalid, Win32BluetoothNative.WSAGetLastError());
+            }
+
+            try
+            {
+                uint nonBlocking = 1;
+                Win32BluetoothNative.ioctlsocket(sock, Win32BluetoothNative.FionBio, ref nonBlocking);
+
+                var sa = new Win32BluetoothNative.SOCKADDR_BTH
+                {
+                    addressFamily = Win32BluetoothNative.AfBth,
+                    btAddr = btAddr,
+                    serviceClassId = Guid.Empty,
+                    port = channel
+                };
+                int saSize = Marshal.SizeOf<Win32BluetoothNative.SOCKADDR_BTH>();
+                int rc = Win32BluetoothNative.connect(sock, ref sa, saSize);
+                if (rc != 0)
+                {
+                    int err = Win32BluetoothNative.WSAGetLastError();
+                    if (err != Win32BluetoothNative.WsaEWouldBlock && err != Win32BluetoothNative.WsaEInProgress)
+                    {
+                        Win32BluetoothNative.closesocket(sock);
+                        return (invalid, err);
+                    }
+
+                    var deadline = Environment.TickCount64 + timeoutMs;
+                    bool connected = false;
+                    int finalErr = 10060; // WSAETIMEDOUT
+
+                    while (Environment.TickCount64 < deadline)
+                    {
+                        if (ct.IsCancellationRequested)
+                        {
+                            Win32BluetoothNative.closesocket(sock);
+                            return (invalid, 995);
+                        }
+
+                        var writeFds = new Win32BluetoothNative.FD_SET_SINGLE { fd_count = 1, fd_0 = sock };
+                        var exceptFds = new Win32BluetoothNative.FD_SET_SINGLE { fd_count = 1, fd_0 = sock };
+                        var tv = new Win32BluetoothNative.TIMEVAL { tv_sec = 0, tv_usec = 150_000 };
+
+                        int sel = Win32BluetoothNative.select(0, IntPtr.Zero, ref writeFds, ref exceptFds, ref tv);
+                        if (sel > 0)
+                        {
+                            int optLen = sizeof(int);
+                            Win32BluetoothNative.getsockopt(sock, Win32BluetoothNative.SolSocket, Win32BluetoothNative.SoError, out int soErr, ref optLen);
+                            if (exceptFds.fd_count > 0 || soErr != 0)
+                            {
+                                finalErr = soErr != 0 ? soErr : 10061;
+                                break;
+                            }
+                            if (writeFds.fd_count > 0)
+                            {
+                                connected = true;
+                                break;
+                            }
+                        }
+                        else if (sel < 0)
+                        {
+                            finalErr = Win32BluetoothNative.WSAGetLastError();
+                            break;
+                        }
+                    }
+
+                    if (!connected)
+                    {
+                        Win32BluetoothNative.closesocket(sock);
+                        return (invalid, finalErr);
+                    }
+                }
+
+                // Switch back to blocking I/O for steady streaming; bound send timeout to 5s
+                uint blocking = 0;
+                Win32BluetoothNative.ioctlsocket(sock, Win32BluetoothNative.FionBio, ref blocking);
+                uint sndTimeout = 5000;
+                Win32BluetoothNative.setsockopt(sock, Win32BluetoothNative.SolSocket, Win32BluetoothNative.SoSndTimeo, ref sndTimeout, sizeof(uint));
+                return (sock, 0);
+            }
+            catch
+            {
+                try { Win32BluetoothNative.closesocket(sock); } catch { }
+                return (invalid, -1);
+            }
+        }, ct);
+    }
+
+    private static async Task<(BluetoothConnection? Connection, string ErrorMessage)> ConnectWinRtFallbackAsync(
+        string deviceId,
+        string displayName,
+        CancellationToken ct,
+        Action<string>? onProgress)
     {
         BluetoothDevice? btDevice = null;
         try
         {
-            btDevice = await BluetoothDevice.FromIdAsync(deviceId).AsTask(ct).ConfigureAwait(false);
+            onProgress?.Invoke($"正在通过 WinRT 查询「{displayName}」蓝牙服务…");
+            using var openCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            openCts.CancelAfter(4000);
+            btDevice = await BluetoothDevice.FromIdAsync(deviceId).AsTask(openCts.Token).ConfigureAwait(false);
             if (btDevice is null)
             {
-                return (null, "无法打开选中的蓝牙设备，请确认手机蓝牙已开启且已配对");
+                return (null, $"无法打开蓝牙设备「{displayName}」，请确认手机已配对");
             }
 
             var rfcommId = RfcommServiceId.FromUuid(BridgeConstants.BluetoothRfcommUuid);
-
-            // Fast path: try Windows cached SDP record first (<50ms vs 10s+ for Uncached SDP on some adapters!).
-            // If Android restarted and changed RFCOMM channel number, cached connect fails quickly and we fall through to Uncached.
-            var cachedResult = await btDevice
-                .GetRfcommServicesForIdAsync(rfcommId, BluetoothCacheMode.Cached)
-                .AsTask(ct)
-                .ConfigureAwait(false);
-
-            if (cachedResult.Error == BluetoothError.Success && cachedResult.Services.Count > 0)
-            {
-                var cachedSvc = cachedResult.Services[0];
-                var fastSock = new StreamSocket();
-                try
-                {
-                    using var fastCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    fastCts.CancelAfter(6000);
-                    await fastSock.ConnectAsync(
-                        cachedSvc.ConnectionHostName,
-                        cachedSvc.ConnectionServiceName,
-                        SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
-                        .AsTask(fastCts.Token)
-                        .ConfigureAwait(false);
-                    return (new BluetoothConnection(btDevice, cachedSvc, fastSock), "");
-                }
-                catch when (!ct.IsCancellationRequested)
-                {
-                    fastSock.Dispose();
-                    cachedSvc.Dispose();
-                    // Cached RFCOMM channel may be stale after phone app restart; refresh via Uncached SDP below
-                }
-            }
-
-            onProgress?.Invoke($"正在向「{btDevice.Name}」查询蓝牙通道（首次或重连约需 5~12 秒）…");
+            using var sdpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            sdpCts.CancelAfter(9000);
             var servicesResult = await btDevice
                 .GetRfcommServicesForIdAsync(rfcommId, BluetoothCacheMode.Uncached)
-                .AsTask(ct)
+                .AsTask(sdpCts.Token)
                 .ConfigureAwait(false);
 
-            // Right after pairing or Bluetooth radio wake-up, SDP query can miss on the first try; retry once
             if (servicesResult.Error != BluetoothError.Success || servicesResult.Services.Count == 0)
             {
-                await Task.Delay(900, ct).ConfigureAwait(false);
-                servicesResult = await btDevice
-                    .GetRfcommServicesForIdAsync(rfcommId, BluetoothCacheMode.Uncached)
-                    .AsTask(ct)
-                    .ConfigureAwait(false);
-            }
-
-            if (servicesResult.Error != BluetoothError.Success || servicesResult.Services.Count == 0)
-            {
+                var errCode = servicesResult.Error;
                 var name = btDevice.Name;
                 btDevice.Dispose();
-                return (null, $"未在「{name}」上找到手机互联蓝牙服务，请确认手机端已启动服务并授予「附近设备」权限");
+                return (null, $"未在「{name}」找到手机互联蓝牙服务（WinRT: {errCode}），请确认手机端已启动服务并授予「附近设备」权限");
             }
 
-            var service = servicesResult.Services[0];
-            var socket = new StreamSocket();
-            try
+            // Try services from newest to oldest
+            Exception? lastEx = null;
+            for (var i = servicesResult.Services.Count - 1; i >= 0; i--)
             {
-                onProgress?.Invoke($"正在连接「{btDevice.Name}」蓝牙通道…");
-                using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                connCts.CancelAfter(10000);
-                await socket.ConnectAsync(
-                    service.ConnectionHostName,
-                    service.ConnectionServiceName,
-                    SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
-                    .AsTask(connCts.Token)
-                    .ConfigureAwait(false);
+                var service = servicesResult.Services[i];
+                var socket = new StreamSocket();
+                try
+                {
+                    onProgress?.Invoke($"正在通过 WinRT 连接「{btDevice.Name}」蓝牙通道…");
+                    using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    connCts.CancelAfter(8000);
+                    await socket.ConnectAsync(
+                        service.ConnectionHostName,
+                        service.ConnectionServiceName,
+                        SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
+                        .AsTask(connCts.Token)
+                        .ConfigureAwait(false);
 
-                return (new BluetoothConnection(btDevice, service, socket), "");
+                    // Dispose unused service handles
+                    for (var j = 0; j < servicesResult.Services.Count; j++)
+                    {
+                        if (j != i)
+                        {
+                            try { servicesResult.Services[j].Dispose(); } catch { }
+                        }
+                    }
+                    return (new BluetoothConnection(btDevice, service, socket), "");
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    lastEx = ex;
+                    socket.Dispose();
+                    service.Dispose();
+                }
             }
-            catch
-            {
-                socket.Dispose();
-                service.Dispose();
-                throw;
-            }
+
+            btDevice.Dispose();
+            return (null, $"WinRT 蓝牙连接失败：{lastEx?.Message ?? "未知错误"}");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -968,7 +1690,7 @@ public static class BluetoothService
         catch (OperationCanceledException)
         {
             btDevice?.Dispose();
-            return (null, "蓝牙连接超时，请确认手机蓝牙已开启且手机端「手机互联」服务正在运行");
+            return (null, $"连接「{displayName}」蓝牙超时，请确认手机蓝牙已开且手机端「手机互联」服务正在运行");
         }
         catch (Exception ex)
         {

@@ -43,6 +43,9 @@ public sealed class BridgeClient : IDisposable
     private string _playbackStatus = "未开启（可单独开启，无需打开手机麦克风）";
     private long _playbackFramesReceived;
     private string _endpointKey = "";
+    private DateTime? _connectingSinceUtc;
+    private int _connectionAttempt;
+    private string? _lastError;
 
     private long _bytesInWindow;
     private DateTime _windowStartUtc = DateTime.UtcNow;
@@ -180,7 +183,10 @@ public sealed class BridgeClient : IDisposable
         PlaybackStatus: _playbackStatus,
         PlaybackFramesReceived: Interlocked.Read(ref _playbackFramesReceived),
         SpeakerBufferMs: _ownsSpeakerAudio ? _speakerAudio.BufferedMs : 0,
-        HasRttSample: _hasRttSample);
+        HasRttSample: _hasRttSample,
+        ConnectingSinceUtc: _connectingSinceUtc,
+        ConnectionAttempt: _connectionAttempt,
+        LastError: _lastError);
 
     private static string FormatTransportLabel(string transportMode, string? wifiHost, int wifiPort) =>
         transportMode switch
@@ -205,7 +211,8 @@ public sealed class BridgeClient : IDisposable
         string? bluetoothDeviceId = null,
         bool startMic = false,
         bool startPlayback = false,
-        string? endpointKey = null)
+        string? endpointKey = null,
+        string? bluetoothDeviceName = null)
     {
         StopSessionInternal(emitStats: false);
 
@@ -223,17 +230,26 @@ public sealed class BridgeClient : IDisposable
         _state = ConnectionState.Connecting;
         _transportLabel = FormatTransportLabel(normalizedMode, trimmedHost, effectivePort);
         _statusDetail = FormatConnectingDetail(normalizedMode, trimmedHost, effectivePort);
-        _remoteDeviceName = null;
+        if (startPlayback)
+        {
+            _playbackStatus = _statusDetail;
+        }
+        _remoteDeviceName = normalizedMode == "bluetooth" && !string.IsNullOrWhiteSpace(bluetoothDeviceName)
+            ? bluetoothDeviceName.Trim()
+            : null;
         _remoteLanIps = Array.Empty<string>();
         _phoneMuted = false;
         _bitrateKbps = 0;
         _rttMs = 0;
         _hasRttSample = false;
+        _connectingSinceUtc = DateTime.UtcNow;
+        _connectionAttempt = 1;
+        _lastError = null;
 
         _sessionCts = new CancellationTokenSource();
         var ct = _sessionCts.Token;
         EmitStats();
-        _ = Task.Run(() => SessionLoopAsync(normalizedMode, trimmedHost, effectivePort, bluetoothDeviceId, sessionGen, ct), ct);
+        _ = Task.Run(() => SessionLoopAsync(normalizedMode, trimmedHost, effectivePort, bluetoothDeviceId, bluetoothDeviceName, sessionGen, ct), ct);
     }
 
     public void StopSession() => StopSessionInternal(emitStats: true);
@@ -288,6 +304,9 @@ public sealed class BridgeClient : IDisposable
         _playbackNeedPermission = false;
         _playbackStatus = "未开启（可单独开启，无需打开手机麦克风）";
         _statusDetail = "已断开连接";
+        _connectingSinceUtc = null;
+        _connectionAttempt = 0;
+        _lastError = null;
         if (emitStats)
         {
             EmitStats();
@@ -409,6 +428,19 @@ public sealed class BridgeClient : IDisposable
         }
 
         await StartPlaybackOnActiveStreamAsync(activeStream, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    public async Task SendClearUsbExclusiveAsync()
+    {
+        var stream = _writeStream;
+        if (stream is null || _state is not (ConnectionState.Connected or ConnectionState.Streaming)) return;
+        try
+        {
+            await SendControlAsync(stream, new ControlMessage(
+                Module: "playback",
+                Action: "clear_usb_exclusive"), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch { }
     }
 
     public void ReconfigureSpeakerDevice()
@@ -542,25 +574,42 @@ public sealed class BridgeClient : IDisposable
         Log($"已应用低延迟参数：{frameMs}ms 分片 / WASAPI {wasapiMs}ms");
     }
 
+    private void UpdateConnectingProgress(string detail, string? lastError = null)
+    {
+        _statusDetail = detail;
+        _lastError = lastError;
+        if (_playbackWanted && !_playbackStreaming)
+        {
+            _playbackStatus = detail;
+        }
+        EmitStats();
+    }
+
     private async Task SessionLoopAsync(
         string transportMode,
         string? wifiHost,
         int wifiPort,
         string? bluetoothDeviceId,
+        string? bluetoothDeviceName,
         long sessionGen,
         CancellationToken ct)
     {
         bool IsCurrentSession() => Volatile.Read(ref _sessionGeneration) == sessionGen && !ct.IsCancellationRequested;
+        int attempt = 0;
 
         while (IsCurrentSession())
         {
+            attempt++;
+            _connectionAttempt = attempt;
+            _connectingSinceUtc ??= DateTime.UtcNow;
+
             IDisposable? localHandle = null;
             try
             {
                 _state = ConnectionState.Connecting;
                 _transportLabel = FormatTransportLabel(transportMode, wifiHost, wifiPort);
-                _statusDetail = FormatConnectingDetail(transportMode, wifiHost, wifiPort);
-                EmitStats();
+                var attemptPrefix = attempt > 1 ? $"[第 {attempt} 次重试] " : "";
+                UpdateConnectingProgress($"{attemptPrefix}{FormatConnectingDetail(transportMode, wifiHost, wifiPort)}", _lastError);
 
                 Stream readStream;
                 Stream writeStream;
@@ -570,10 +619,10 @@ public sealed class BridgeClient : IDisposable
                     if (string.IsNullOrWhiteSpace(bluetoothDeviceId))
                     {
                         if (!IsCurrentSession()) return;
-                        _statusDetail = "请先在下方选择已配对的手机蓝牙设备";
                         _state = ConnectionState.Disconnected;
                         _transportLabel = "未连接";
-                        EmitStats();
+                        _connectingSinceUtc = null;
+                        UpdateConnectingProgress("请先在「设备与连接 → 蓝牙无线」选择已配对的手机蓝牙设备", "未选择蓝牙设备");
                         return;
                     }
 
@@ -583,9 +632,9 @@ public sealed class BridgeClient : IDisposable
                         onProgress: msg =>
                         {
                             if (!IsCurrentSession()) return;
-                            _statusDetail = msg;
-                            EmitStats();
-                        }).ConfigureAwait(false);
+                            UpdateConnectingProgress($"{attemptPrefix}{msg}", _lastError);
+                        },
+                        knownDeviceName: bluetoothDeviceName).ConfigureAwait(false);
                     if (!IsCurrentSession())
                     {
                         try { btConn?.Dispose(); } catch { }
@@ -593,17 +642,23 @@ public sealed class BridgeClient : IDisposable
                     }
                     if (btConn is null)
                     {
-                        _statusDetail = btErr;
                         Log(btErr);
-                        EmitStats();
                         if (!_settings.Current.AutoReconnect)
                         {
                             _state = ConnectionState.Disconnected;
                             _transportLabel = "未连接";
-                            EmitStats();
+                            _connectingSinceUtc = null;
+                            UpdateConnectingProgress(btErr, btErr);
                             return;
                         }
-                        await Task.Delay(2500, ct).ConfigureAwait(false);
+
+                        // Keep exact error visible while counting down to next automatic retry
+                        for (int sec = 4; sec >= 1; sec--)
+                        {
+                            if (!IsCurrentSession()) return;
+                            UpdateConnectingProgress($"{btErr}（{sec} 秒后第 {attempt + 1} 次自动重试）", btErr);
+                            await Task.Delay(1000, ct).ConfigureAwait(false);
+                        }
                         continue;
                     }
 
@@ -612,6 +667,11 @@ public sealed class BridgeClient : IDisposable
                     readStream = btConn.ReadStream;
                     writeStream = btConn.WriteStream;
                     _writeStream = writeStream;
+                    if (!string.IsNullOrWhiteSpace(btConn.DeviceName))
+                    {
+                        _remoteDeviceName = btConn.DeviceName;
+                    }
+                    Log($"蓝牙 RFCOMM 通道已连通：{btConn.DeviceName}（{btConn.EngineTag}）");
                 }
                 else
                 {
@@ -624,15 +684,15 @@ public sealed class BridgeClient : IDisposable
                         if (!IsCurrentSession()) return;
                         if (!ok)
                         {
-                            _statusDetail = msg;
-                            EmitStats();
                             if (!_settings.Current.AutoReconnect)
                             {
                                 _state = ConnectionState.Disconnected;
                                 _transportLabel = "未连接";
-                                EmitStats();
+                                _connectingSinceUtc = null;
+                                UpdateConnectingProgress(msg, msg);
                                 return;
                             }
+                            UpdateConnectingProgress(msg, msg);
                             await Task.Delay(2000, ct).ConfigureAwait(false);
                             continue;
                         }
@@ -644,10 +704,10 @@ public sealed class BridgeClient : IDisposable
                         if (string.IsNullOrWhiteSpace(wifiHost))
                         {
                             if (!IsCurrentSession()) return;
-                            _statusDetail = "请先选择手机或输入手机局域网 IP（或先用 USB 连接自动获取）";
                             _state = ConnectionState.Disconnected;
                             _transportLabel = "未连接";
-                            EmitStats();
+                            _connectingSinceUtc = null;
+                            UpdateConnectingProgress("请先选择手机或输入手机局域网 IP（或先用 USB 连接自动获取）", "未填写局域网 IP");
                             return;
                         }
                         targetHost = wifiHost.Trim();
@@ -682,11 +742,12 @@ public sealed class BridgeClient : IDisposable
                         !IPAddress.IsLoopback(targetIp))
                     {
                         tcp.Dispose();
-                        _statusDetail = $"本机代理拦截了 {targetHost}:{targetPort}，请在代理中放行内网或改用 USB / 蓝牙模式";
-                        Log(_statusDetail);
+                        var proxyErr = $"本机代理拦截了 {targetHost}:{targetPort}，请在代理中放行内网或改用 USB / 蓝牙模式";
+                        Log(proxyErr);
                         _state = ConnectionState.Disconnected;
                         _transportLabel = "未连接";
-                        EmitStats();
+                        _connectingSinceUtc = null;
+                        UpdateConnectingProgress(proxyErr, proxyErr);
                         return;
                     }
 
@@ -701,7 +762,14 @@ public sealed class BridgeClient : IDisposable
                 if (!IsCurrentSession()) break;
 
                 _state = ConnectionState.Connected;
+                _connectingSinceUtc = null;
+                _connectionAttempt = 0;
+                _lastError = null;
                 _statusDetail = "已建立通道，等待手机握手…";
+                if (_playbackWanted && !_playbackStreaming)
+                {
+                    _playbackStatus = _statusDetail;
+                }
                 Interlocked.Exchange(ref _framesReceived, 0);
                 _bytesInWindow = 0;
                 _bitrateKbps = 0;
@@ -774,13 +842,15 @@ public sealed class BridgeClient : IDisposable
             catch (OperationCanceledException)
             {
                 if (!IsCurrentSession()) break;
-                _statusDetail = "连接超时，请确认手机端服务已启动";
+                _lastError = "连接超时，请确认手机端服务已启动";
+                _statusDetail = _lastError;
                 Log(_statusDetail);
             }
             catch (Exception ex)
             {
                 if (!IsCurrentSession()) break;
-                _statusDetail = $"连接中断：{ex.Message}";
+                _lastError = $"连接中断：{ex.Message}";
+                _statusDetail = _lastError;
                 Log(_statusDetail);
             }
             finally
@@ -805,13 +875,16 @@ public sealed class BridgeClient : IDisposable
             {
                 _state = ConnectionState.Disconnected;
                 _transportLabel = "未连接";
+                _connectingSinceUtc = null;
+                if (_playbackWanted) _playbackStatus = _statusDetail;
                 EmitStats();
                 break;
             }
 
             _state = ConnectionState.Connecting;
-            _statusDetail = "连接断开，2 秒后自动重连（请确认手机端「手机互联」服务已启动）…";
-            EmitStats();
+            _connectingSinceUtc ??= DateTime.UtcNow;
+            var dropPrefix = string.IsNullOrWhiteSpace(_lastError) ? "连接断开" : _lastError;
+            UpdateConnectingProgress($"{dropPrefix}，2 秒后自动重连…", _lastError);
 
             try
             {

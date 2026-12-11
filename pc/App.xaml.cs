@@ -115,6 +115,11 @@ public partial class App : System.Windows.Application
         _tray.ToggleMuteRequested += () => Dispatcher.Invoke(() => _mainWindow.ToggleMuteFromOutside());
         _tray.TogglePlaybackRequested += () => Dispatcher.Invoke(() => _ = _mainWindow.TogglePlaybackFromOutsideAsync());
         _tray.AutoStartToggled += enabled => Dispatcher.Invoke(() => _mainWindow.SetAutoStartFromOutside(enabled));
+        _tray.CheckUpdateRequested += () => Dispatcher.Invoke(() =>
+        {
+            ShowMainWindow();
+            _mainWindow.OpenUpdateDialog();
+        });
         _tray.ExitRequested += () => Dispatcher.Invoke(ExitCompletely);
 
         _hotkeys.QuickMicPressed += () => Dispatcher.Invoke(() => _ = _mainWindow.QuickToggleMicFromHotkeyAsync());

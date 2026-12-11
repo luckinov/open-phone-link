@@ -87,6 +87,15 @@ public sealed record BluetoothLinkPreview(
     string StatusLabel
 );
 
+public sealed record BluetoothProbeResult(
+    string DeviceId,
+    string DeviceName,
+    bool ServiceOnline,
+    bool DeviceReachable,
+    uint Channel,
+    string Message
+);
+
 public sealed record DiscoveredBluetoothDevice(
     string DeviceId,
     string Name,
@@ -174,7 +183,10 @@ public sealed record BridgeStats(
     string PlaybackStatus,
     long PlaybackFramesReceived,
     double SpeakerBufferMs,
-    bool HasRttSample = false
+    bool HasRttSample = false,
+    DateTime? ConnectingSinceUtc = null,
+    int ConnectionAttempt = 0,
+    string? LastError = null
 );
 
 public sealed class AppSettings
